@@ -207,7 +207,7 @@ Individual transactions, payees, UPI IDs, and debts are never returned.
 
 #### Existing cloud processing
 
-The CFO already sends Class C financial data to Gemini (`gemini-2.5-flash` by default) in three places (audited 2026-12-02):
+The CFO already sends Class C financial data to Gemini (`gemini-4-hydrogen` by default, with low thinking) in three places (audited 2026-12-02):
 
 | Call | What Gemini receives |
 |---|---|
@@ -509,7 +509,7 @@ Agents should request capabilities, not hard-code themselves to one provider or 
 
 The code stays provider-independent, but the initial deployment uses one provider:
 
-- **Initial:** Gemini Flash-class models on the paid Gemini API tier, the same provider the CFO already uses.
+- **Initial:** `gemini-4-hydrogen` on the paid Gemini API tier, the same model the CFO uses. `gemini-2.5-flash` was shut down on 2026-12-01.
 - **Later, only if justified:** Apple on-device Foundation Models, local open-weight models, or other hosted providers.
 
 Model availability, names, pricing, and provider retention policies change. Verify current documentation before selecting or changing a model.
@@ -690,7 +690,7 @@ Start with straightforward HTTP APIs and a modular platform. Add background queu
 - **Cloud Run:** minimum instances 0, so the service scales to zero when idle; maximum instances 1–2, so heavy traffic or a bug cannot run up a large bill. A short cold start on the first request is acceptable.
 - **Firestore:** personal-scale usage is expected to stay within the free daily quota.
 - **Cloud Scheduler:** weekly summaries and other recurring jobs.
-- **Gemini API, paid tier:** expected to be the main cost.
+- **Gemini API, paid tier:** expected to be the main cost. `gemini-4-hydrogen` is $1.50 per million input tokens and $7.50 per million output tokens, and thinking tokens are billed as output, so calls set the lowest thinking level that does the job (`low` for extraction and classification).
 - **Phone access:** Shortcuts call the HTTPS endpoint with a private access token, as the CFO already does. No VPN, VM, or always-on machine.
 - **Photographs:** stay on the user's devices, so there is no storage cost.
 
