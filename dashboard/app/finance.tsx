@@ -136,6 +136,99 @@ export function Income({ spent }: { spent: number | null }) {
   );
 }
 
+// --- Credit card, inside the Finance card ---
+
+// Mirror CardSummary in app/finance/client.py and CardIn in app/finance/card.py.
+export type CardAlerts = { available_limit: number; available_limit_at: string; spent_this_month: number; tracking_since: string };
+type CardSettings = { name: string; limit: number; statement_day: number; due_day: number | null };
+
+export function CreditCard({ alerts }: { alerts: CardAlerts | null }) {
+  const [card, setCard] = useState<CardSettings | null | undefined | "error">(undefined);
+  const [draft, setDraft] = useState({ name: "", limit: "", statement_day: "", due_day: "" });
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    const response = await fetch("/v1/finance/card", { credentials: "same-origin" }).catch(() => null);
+    if (!response?.ok) return setCard("error");
+    const saved: CardSettings | null = await response.json();
+    setCard(saved);
+    if (saved) setDraft({ name: saved.name, limit: String(saved.limit), statement_day: String(saved.statement_day), due_day: text(saved.due_day) });
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  if (card === undefined) return null;
+  if (card === "error") return <p className="muted small">Card settings are unavailable right now.</p>;
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    const body = { name: draft.name.trim(), limit: Number(draft.limit), statement_day: Number(draft.statement_day), due_day: num(draft.due_day) };
+    setError((await send("/v1/finance/card", "PUT", body)) ?? "");
+    await load();
+  }
+
+  const digits = (field: keyof typeof draft) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setDraft({ ...draft, [field]: e.target.value.replace(/[^\d]/g, "") });
+  const used = card && alerts ? card.limit - alerts.available_limit : null;
+  const asOf = alerts
+    ? new Date(alerts.available_limit_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
+    : null;
+
+  return (
+    <>
+      {card && used !== null && (
+        <div className="stats">
+          <div>
+            <span className="label">Card used</span>
+            <span className={`value${used > card.limit * 0.3 ? " down" : ""}`}>{inr.format(used)}</span>
+          </div>
+          <div>
+            <span className="label">Of limit</span>
+            <span className="value">{Math.round((used / card.limit) * 100)}%</span>
+          </div>
+          <div>
+            <span className="label">Spent this month</span>
+            <span className="value">{inr.format(alerts!.spent_this_month)}</span>
+          </div>
+        </div>
+      )}
+      <details>
+        <summary>{card ? `Card: ${card.name}` : "Add your credit card"}</summary>
+        <form className="stack" onSubmit={save}>
+          <div className="row even">
+            <label className="small">
+              Card name
+              <input value={draft.name} maxLength={40} onChange={(e) => setDraft({ ...draft, name: e.target.value })} required />
+            </label>
+            <label className="small">
+              Credit limit ₹
+              <input inputMode="numeric" value={draft.limit} onChange={digits("limit")} required />
+            </label>
+          </div>
+          <div className="row even">
+            <label className="small">
+              Statement day (1–31)
+              <input inputMode="numeric" value={draft.statement_day} onChange={digits("statement_day")} required />
+            </label>
+            <label className="small">
+              Due day (1–31)
+              <input inputMode="numeric" value={draft.due_day} onChange={digits("due_day")} />
+            </label>
+          </div>
+          <button type="submit">Save card</button>
+          <p className="muted small">
+            {asOf ? `Card used is your limit minus the available limit in the latest card alert (${asOf}). ` : "No card alerts read yet. "}
+            {card && !card.due_day ? "Add the due day (from your statement) to get bill reminders." : "Bill reminders start 5 days before the due day."}
+          </p>
+        </form>
+      </details>
+      {error && <p className="error">{error}</p>}
+    </>
+  );
+}
+
 // --- Investments ---
 
 type Data = { state: "loading" } | { state: "ready"; portfolio: Portfolio } | { state: "unavailable"; requestId?: string };

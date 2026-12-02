@@ -22,6 +22,15 @@ class FinanceUnavailable(Exception):
     pass
 
 
+class CardSummary(StrictModel):
+    """Credit card totals from the card's purchase alerts. Card purchases are not in spending_by_category."""
+
+    available_limit: int  # from the newest alert
+    available_limit_at: AwareDatetime  # when that alert's purchase happened
+    spent_this_month: int
+    tracking_since: AwareDatetime  # the oldest alert the CFO has read: earlier purchases are unknown
+
+
 class FinanceSummary(StrictModel):
     """Contract v1 of GET /v1/selfmax/finance-summary (see docs/ARCHITECTURE.md)."""
 
@@ -33,6 +42,7 @@ class FinanceSummary(StrictModel):
     spending_complete: bool
     pending_review_count: int
     data_updated_at: AwareDatetime | None
+    card: CardSummary | None = None  # added within v1: absent from CFOs that do not read card alerts
 
 
 async def fetch_summary(transport: httpx.AsyncBaseTransport | None = None) -> FinanceSummary:

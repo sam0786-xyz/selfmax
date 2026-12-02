@@ -1,6 +1,7 @@
 """Firestore storage for Finance. The Finance module owns the `finance_*` collections;
 no other module reads or writes them. Bank transactions and the balance stay in the CFO."""
 
+from app.finance.card import Card
 from app.finance.income import Income
 from app.finance.investments import HOLDING, Deposit, Fund, PriceCache, Stock
 from app.platform import firestore
@@ -8,6 +9,7 @@ from app.platform import firestore
 INCOME = "finance_income"
 HOLDINGS = "finance_holdings"
 PRICES = "finance_prices"
+CARD = "finance_card"
 
 
 class FinanceStore:
@@ -20,6 +22,13 @@ class FinanceStore:
 
     def put_income(self, income: Income) -> None:
         firestore.client().collection(INCOME).document("current").set(income.model_dump(mode="json"))
+
+    def card(self) -> Card | None:
+        snapshot = firestore.client().collection(CARD).document("current").get()
+        return Card.model_validate(snapshot.to_dict()) if snapshot.exists else None
+
+    def put_card(self, card: Card) -> None:
+        firestore.client().collection(CARD).document("current").set(card.model_dump(mode="json"))
 
     def holdings(self) -> list[Stock | Fund | Deposit]:
         return [HOLDING.validate_python(doc.to_dict()) for doc in self._holdings().stream()]
