@@ -14,6 +14,7 @@ TODAY = date(2026, 12, 2)  # a Wednesday (weekday 2)
 class MemorySkin:
     def __init__(self):
         self.product_docs, self.routine_doc, self.log_docs, self.observation_docs = {}, Routines(), {}, {}
+        self.explanation_docs = {}
 
     def products(self):
         return list(self.product_docs.values())
@@ -47,6 +48,12 @@ class MemorySkin:
 
     def delete_observation(self, observation_id):
         return self.observation_docs.pop(observation_id, None) is not None
+
+    def explanations(self):
+        return {e.key: e for e in self.explanation_docs.values()}
+
+    def put_explanation(self, explanation):
+        self.explanation_docs[explanation.id] = explanation
 
 
 @pytest.fixture

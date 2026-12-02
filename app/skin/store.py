@@ -6,6 +6,7 @@ from datetime import date
 from google.cloud import firestore as fs
 
 from app.platform import firestore
+from app.skin.ingredients import SavedExplanation
 from app.skin.observations import Observation
 from app.skin.routines import Product, RoutineLog, Routines
 
@@ -13,6 +14,7 @@ PRODUCTS = "skin_products"
 ROUTINES = "skin_routines"
 LOGS = "skin_logs"
 OBSERVATIONS = "skin_observations"
+EXPLANATIONS = "skin_ingredients"
 
 
 class SkinStore:
@@ -71,6 +73,13 @@ class SkinStore:
             return False
         document.delete()
         return True
+
+    def explanations(self) -> dict[str, SavedExplanation]:
+        saved = [SavedExplanation.model_validate(doc.to_dict()) for doc in firestore.client().collection(EXPLANATIONS).stream()]
+        return {s.key: s for s in saved}
+
+    def put_explanation(self, explanation: SavedExplanation) -> None:
+        firestore.client().collection(EXPLANATIONS).document(explanation.id).set(explanation.model_dump(mode="json"))
 
 
 def get_skin_store() -> SkinStore:

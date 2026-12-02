@@ -411,7 +411,7 @@ Use domain ownership rather than one giant shared database.
 |---|---|
 | Finance | Existing CFO Firestore and its existing application |
 | Body | `body` collections in the SELFMAX Firestore database |
-| Skin | `skin` collections in the SELFMAX Firestore database: products (`skin_products`), the morning and evening routines (`skin_routines`), one log per routine per day (`skin_logs`), and one check-in per day (`skin_observations`) |
+| Skin | `skin` collections in the SELFMAX Firestore database: products (`skin_products`), the morning and evening routines (`skin_routines`), one log per routine per day (`skin_logs`), one check-in per day (`skin_observations`), and Gemini ingredient explanations (`skin_ingredients`) |
 | Growth | `growth` collections in the SELFMAX Firestore database: goals with their milestones (`growth_goals`) and weekly priorities (`growth_weeks`) |
 | Platform | `platform` collections: recommendations and their decisions (`platform_recommendations`), the decision audit trail (`platform_audit`), and model usage (`platform_model_usage`) |
 | Photographs | Private Apple Photos album on the user's devices; not uploaded in the initial scope |
@@ -540,6 +540,7 @@ Every task is registered in `app/platform/model.py` with its data class and outp
 | `growth.next_steps` | B | One goal's title and kind, and the titles of its done and open milestones, only when the user taps "Suggest next steps". Due dates, other goals, and weekly plans are not sent | 1,024 |
 | `skin.summary` | B | Only when the user taps "Summarise": the last 28 skin check-ins (date, overall rating, concern levels, note, whether it was a reaction and the suspected product names), the current routines' product names, key ingredients and weekdays, and the computed comparisons. No photos (only whether some were taken is stored, and it is not sent), brands, or record IDs | 1,024 |
 | `skin.routine_check` | B | Only when the user taps "Check with Gemini": the current routines' product names, key ingredients and weekdays, and the conflicts the fixed rules already found. No brands, record IDs, check-ins, or photos. Findings naming a product not in the routines are dropped | 1,024 |
+| `skin.ingredient_explain` | A | Only when the user taps "Explain" for a key ingredient the built-in guide does not cover: that one ingredient's name without its strength, which says nothing about the user. The explanation is saved in `skin_ingredients`, so each ingredient is sent once | 1,024 |
 | `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged | 1,024 |
 
 Limits are counted per UTC day and month in the `platform_model_usage` Firestore collection. A call is refused if the limit would be crossed at its worst case (one token per input character, every output token used):
@@ -835,6 +836,8 @@ First slice (done): products with key ingredients, ordered morning and evening r
 Second slice (done): daily check-ins (overall 1–5, concern levels, a note, whether photos were taken in Apple Photos, and reactions with suspected products), comparisons of the last 4 weeks against the 4 before and of before against since starting each product (at least 3 check-ins each side; differences under 0.5 read as "about the same"), a Gemini summary on request, and the check-in and repeated-reaction rules. Comparisons describe what was recorded, not what caused it. Ingredient conflict checks come later.
 
 Third slice (done): ingredient conflict checks. Fixed rules flag the pairs in the rules table, with why, what to do, and the strength of evidence, in the Routines section and the daily overview; a Gemini check on request looks for other combinations the rules miss. These are general cautions, not a diagnosis. Ingredient explanations come later.
+
+Fourth slice (done): ingredient explanations. Every key ingredient of the active products is listed once with what it does, how it is used, cautions, and the strength of evidence. Twelve common actives (retinoids, AHAs, BHA, benzoyl peroxide, vitamin C, niacinamide, azelaic acid, hyaluronic acid, ceramides, sunscreen filters, tranexamic acid, alpha arbutin) come from a built-in guide reviewed with the code; any other ingredient is explained by Gemini on request and saved. Explanations are general information, not medical advice.
 
 - Create the Skin module.
 - Implement routines, products, and dated observations.
