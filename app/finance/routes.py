@@ -1,4 +1,4 @@
-"""Finance API: the CFO summary, the income plan, and investment holdings."""
+"""Finance API: the CFO summary, the income plan, credit card settings, and investment holdings."""
 
 import logging
 import uuid
@@ -6,8 +6,10 @@ from datetime import UTC, date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
+from app.finance import card as cards
 from app.finance import client, investments, prices
 from app.finance import income as plan
+from app.finance.card import Card, CardIn
 from app.finance.client import FinanceSummary, FinanceUnavailable
 from app.finance.income import Income, IncomeIn, IncomeView
 from app.finance.investments import HOLDING, Deposit, Fund, HoldingIn, Portfolio, Price, PriceCache, Stock, StockIn
@@ -62,6 +64,21 @@ def put_income(body: IncomeIn, store: FinanceStore = Depends(get_finance_store))
     income = Income(**_record(id="current", schema_version=plan.SCHEMA_VERSION, sources=sources))
     store.put_income(income)
     return plan.view(income)
+
+
+# --- Credit card ---
+
+
+@router.get("/card")
+def get_card(store: FinanceStore = Depends(get_finance_store)) -> Card | None:
+    return store.card()
+
+
+@router.put("/card")
+def put_card(body: CardIn, store: FinanceStore = Depends(get_finance_store)) -> Card:
+    card = Card(**_record(id="current", schema_version=cards.SCHEMA_VERSION, **{**body.model_dump(), "name": body.name.strip()}))
+    store.put_card(card)
+    return card
 
 
 # --- Investments ---

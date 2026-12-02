@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { BodyCard } from "./body";
-import { Income, InvestmentsCard } from "./finance";
+import { CardAlerts, CreditCard, Income, InvestmentsCard } from "./finance";
 import { GrowthCard } from "./growth";
 import { MealsCard } from "./meals";
 import { SkinCard } from "./skin";
@@ -22,6 +22,7 @@ type FinanceSummary = {
   spending_complete: boolean;
   pending_review_count: number;
   data_updated_at: string | null;
+  card?: CardAlerts | null;
 };
 
 type Finance =
@@ -177,6 +178,7 @@ function FinanceCard({ finance }: { finance: Extract<Finance, { state: "ready" |
         <p className="muted">Finance is unavailable right now.</p>
         {finance.requestId && <p className="muted small">Request ID: {finance.requestId}</p>}
         <Income spent={null} />
+        <CreditCard alerts={null} />
       </section>
     );
   }
@@ -222,6 +224,7 @@ function FinanceCard({ finance }: { finance: Extract<Finance, { state: "ready" |
         )}
       </details>
       <Income spent={total} />
+      <CreditCard alerts={summary.card ?? null} />
       {!summary.spending_complete && (
         <p className="muted small">The CFO no longer holds every transaction from this month, so totals may be low.</p>
       )}
