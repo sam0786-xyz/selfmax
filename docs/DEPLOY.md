@@ -34,6 +34,12 @@ gcloud projects add-iam-policy-binding $P --member serviceAccount:$B --role role
 openssl rand -hex 32 | tr -d '\n' | gcloud secrets create selfmax-access-token --data-file=- --project $P
 gcloud secrets add-iam-policy-binding selfmax-access-token --member serviceAccount:$SA --role roles/secretmanager.secretAccessor --project $P
 
+# Firestore: the free tier applies only to the database named (default).
+gcloud services enable firestore.googleapis.com --project $P
+gcloud firestore databases create --database="(default)" --location us-central1 --type firestore-native \
+  --delete-protection --project $P
+gcloud projects add-iam-policy-binding $P --member serviceAccount:$SA --role roles/datastore.user
+
 gcloud run deploy selfmax --source . --region us-central1 --project $P \
   --service-account $SA --build-service-account projects/$P/serviceAccounts/$B \
   --allow-unauthenticated --min-instances 0 --max-instances 1 --memory 512Mi \
@@ -42,6 +48,8 @@ gcloud run deploy selfmax --source . --region us-central1 --project $P \
 ```
 
 `--allow-unauthenticated` lets requests reach the app, which enforces the access token itself (as the CFO does).
+
+Only the app's service account reads or writes Firestore. `selfmax-2027` is not a Firebase project, so there is no client SDK path to the database; if Firebase is ever added, deploy security rules that deny all client access first.
 
 Image cleanup: keep the 3 newest images in the `cloud-run-source-deploy` repository (created by the first deploy) and delete older ones, so storage stays inside the free 0.5 GB. Keep rules take priority over delete rules.
 

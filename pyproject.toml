@@ -5,6 +5,7 @@ description = "SELFMAX: personal platform for the Body, Skin, and Growth modules
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.136.3",
+    "google-cloud-firestore>=2.34.1",
     "httpx>=0.28",
     "pydantic>=2.13.4",
     "uvicorn>=0.48.0",

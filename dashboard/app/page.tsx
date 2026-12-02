@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { BodyCard } from "./body";
+
 // Mirrors FinanceSummary in app/finance/client.py (CFO contract v1).
 type FinanceSummary = {
   schema_version: 1;
@@ -48,6 +50,7 @@ export default function Home() {
       {finance.state === "loading" && <p className="muted">Loading…</p>}
       {finance.state === "signed-out" && <SignIn onSignedIn={refresh} />}
       {(finance.state === "ready" || finance.state === "unavailable") && <FinanceCard finance={finance} />}
+      {(finance.state === "ready" || finance.state === "unavailable") && <BodyCard />}
     </main>
   );
 }
