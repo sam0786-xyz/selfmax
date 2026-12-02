@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Ingredients } from "./skin-ingredients";
+
 // Mirror ProductView, Routines, RoutineToday and SkinToday in app/skin/routines.py, and Conflict and CheckDraft in app/skin/conflicts.py.
 type Routine = "morning" | "evening";
 type Product = {
@@ -103,6 +105,7 @@ export function SkinCard() {
       ))}
       <RoutineEditor products={products} routines={routines} conflicts={conflicts} change={change} />
       <Products products={products} change={change} />
+      <Ingredients />
       {error && <p className="error">{error}</p>}
     </section>
   );

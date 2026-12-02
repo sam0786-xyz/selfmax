@@ -1,17 +1,21 @@
-"""Skin API: products, morning and evening routines, ingredient conflicts, routine logs, and check-ins."""
+"""Skin API: products and their ingredients, morning and evening routines, ingredient conflicts, routine logs, and check-ins."""
 
+import hashlib
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import Field
 
 from app.platform import config, model
 from app.platform.auth import require_access
-from app.platform.schemas import Domain, Provenance
+from app.platform.schemas import Domain, Provenance, StrictModel
 from app.skin import conflicts as clashes
+from app.skin import ingredients as guide
 from app.skin import observations as checkins
 from app.skin import routines as skin
 from app.skin.conflicts import CheckDraft, Conflict
+from app.skin.ingredients import Explanation, IngredientView, SavedExplanation
 from app.skin.observations import Comparison, Observation, ObservationIn, SummaryDraft
 from app.skin.routines import (
     LoggedProduct,
@@ -106,6 +110,55 @@ def delete_product(product_id: str = Path(pattern=RECORD_ID), store: SkinStore =
         )
     )
     store.delete_product(product_id)
+
+
+# --- Ingredients ---
+
+
+@router.get("/ingredients")
+def list_ingredients(store: SkinStore = Depends(get_skin_store)) -> list[IngredientView]:
+    """Each key ingredient of the active products, with its explanation if there is one."""
+    return guide.ingredient_views(store.products(), store.explanations())
+
+
+class ExplainIn(StrictModel):
+    ingredient: str = Field(min_length=1, max_length=60)
+
+
+@router.post("/ingredients/explain")
+def explain_ingredient(body: ExplainIn, store: SkinStore = Depends(get_skin_store)) -> Explanation:
+    """The guide's explanation, a saved one, or a new one from Gemini that is then saved."""
+    key = guide.key(body.ingredient)
+    listed = {guide.key(i): i for p in store.products() if p.status == skin.ProductStatus.ACTIVE for i in p.ingredients}
+    if key not in listed:
+        raise HTTPException(status_code=404, detail="That is not a key ingredient of one of your products.")
+    ingredient = listed[key]  # as written in the product, not as sent
+    found = guide.from_guide(ingredient)
+    if found:
+        return found
+    saved = store.explanations()
+    if key in saved:
+        return saved[key].view()
+    try:
+        result, model_name = guide.explain(ingredient)
+    except guide.NotRecognised:
+        raise HTTPException(status_code=422, detail="Gemini did not recognise that ingredient. Check its spelling.")
+    except model.ModelUnavailable as error:
+        if error.reason == "limit_reached":
+            raise HTTPException(status_code=429, detail="Today's explanation limit is reached. Try again tomorrow.")
+        raise HTTPException(status_code=503, detail="Explanations are unavailable right now.")
+    explanation = SavedExplanation(
+        **_record(
+            id=hashlib.sha256(key.encode()).hexdigest()[:32],
+            provenance=Provenance.MODEL_ESTIMATED,
+            model=model_name,
+            key=key,
+            name=guide.clean(ingredient),
+            **result.model_dump(exclude={"recognised"}),
+        )
+    )
+    store.put_explanation(explanation)
+    return explanation.view()
 
 
 # --- Routines ---

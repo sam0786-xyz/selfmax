@@ -13,7 +13,7 @@ app/
   platform/   # shared schemas, config, access-token auth, Firestore client, call_model(), image cleaning, recommendations and decisions
   finance/    # client for the Personal CFO's summary endpoint
   body/       # workouts (splits, log, progression) and meals (Gemini estimate from text or photo, you confirm, daily totals)
-  skin/       # products, routines, ingredient conflicts, daily log, streaks, check-ins with reactions, comparisons, Gemini summary and check
+  skin/       # products, ingredient guide and explanations, routines, conflicts, daily log, streaks, check-ins, comparisons, Gemini summary
   growth/     # goals and milestones, weekly priorities, Gemini next-step suggestions on request
 dashboard/    # Next.js static export, built into dashboard/out
 tests/
