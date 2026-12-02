@@ -1,9 +1,14 @@
-"""Finance recommendations, from fixed rules over the CFO's read-only summary."""
+"""Finance recommendations, from fixed rules over the CFO's read-only summary and the income plan."""
 
+import calendar
 from datetime import date, datetime
 
+from fastapi.concurrency import run_in_threadpool
+
 from app.finance import client
+from app.finance import income as plan
 from app.finance.client import FinanceSummary
+from app.finance.store import get_finance_store
 from app.platform.recommendations import review
 from app.platform.schemas import Domain, Evidence, Priority, Recommendation
 
@@ -13,14 +18,15 @@ PACE_SHORT_DAYS = 2  # flag when the balance runs out at least this many days ea
 
 async def current(today: date, now: datetime) -> list[Recommendation]:
     """Raises client.FinanceUnavailable."""
-    return propose(await client.fetch_summary(), today, now)
+    income = await run_in_threadpool(get_finance_store().income)
+    return propose(await client.fetch_summary(), today, now, plan.view(income).total)
 
 
 def _inr(amount: float) -> str:
     return f"₹{amount:,.0f}"
 
 
-def propose(summary: FinanceSummary, today: date, now: datetime) -> list[Recommendation]:
+def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0) -> list[Recommendation]:
     evidence = [Evidence(source="finance/summary", description="Personal CFO summary", observed_at=summary.data_updated_at)]
     recommendations = []
 
@@ -42,10 +48,10 @@ def propose(summary: FinanceSummary, today: date, now: datetime) -> list[Recomme
     days_elapsed = today.day
     if summary.spending_complete and summary.month == today.strftime("%Y-%m") and days_elapsed >= PACE_FROM_DAY and spent > 0:
         per_day = spent / days_elapsed
+        week = today.isocalendar().week
         lasts = max(summary.current_balance, 0) / per_day
         short = summary.days_left - lasts
         if short >= PACE_SHORT_DAYS:
-            week = today.isocalendar().week
             recommendations.append(
                 review(
                     Domain.FINANCE,
@@ -57,6 +63,20 @@ def propose(summary: FinanceSummary, today: date, now: datetime) -> list[Recomme
                     evidence,
                     now,
                     priority=Priority.HIGH if summary.current_balance <= 0 else Priority.NORMAL,
+                )
+            )
+        projected = per_day * calendar.monthrange(today.year, today.month)[1]
+        if income > 0 and projected > income:
+            recommendations.append(
+                review(
+                    Domain.FINANCE,
+                    f"finance.over_income:{summary.month}:w{week}",  # at most one a week while the pace holds
+                    f"At this pace, you spend about {_inr(projected - income)} more than you earn this month",
+                    f"You have spent {_inr(spent)} in {days_elapsed} days ({_inr(per_day)} a day). "
+                    f"At that rate the month comes to about {_inr(projected)}, against {_inr(income)} of income.",
+                    "Bank debits this month divided by the days so far, times the days in the month, compared with your income plan.",
+                    evidence,
+                    now,
                 )
             )
     return recommendations

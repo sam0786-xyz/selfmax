@@ -45,3 +45,16 @@ def test_pace_is_skipped_when_unreliable():
     assert titles(summary(current_balance=100, spending_complete=False)) == []  # CFO no longer holds all debits
     assert titles(summary(current_balance=100, month="2026-11")) == []  # stale month
     assert titles(summary(current_balance=100, spending_by_category={})) == []
+
+
+def test_spending_more_than_income():
+    # 3000 in 10 days is 300 a day: 9300 over December's 31 days
+    (over,) = propose(summary(), date(2026, 12, 10), NOW, income=9000)
+    assert over.title == "At this pace, you spend about ₹300 more than you earn this month"
+    assert "about ₹9,300, against ₹9,000 of income" in over.summary
+    assert titles_with_income(9300) == []
+    assert titles_with_income(0) == []  # no income plan
+
+
+def titles_with_income(income):
+    return [r.title for r in propose(summary(), date(2026, 12, 10), NOW, income=income)]

@@ -1,0 +1,465 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+
+import { Skeleton } from "./ui";
+
+// Mirror IncomeView in app/finance/income.py, and Portfolio and the holding models in app/finance/investments.py.
+type Source = { name: string; amount: number };
+type IncomeView = { sources: Source[]; total: number };
+
+type ManualPrice = { manual_price: number | null; manual_price_on: string | null };
+type StockIn = ManualPrice & { kind: "stock"; symbol: string; name: string; quantity: number; avg_price: number };
+type FundIn = ManualPrice & { kind: "fund"; scheme_code: string; name: string; invested: number; units: number | null };
+type DepositIn = { kind: "fd"; name: string; principal: number; rate: number; start_date: string; maturity_date: string; interest_paid_out: boolean };
+type HoldingIn = StockIn | FundIn | DepositIn;
+type Holding = HoldingIn & { id: string };
+type Price = { price: number; as_of: string; source: "nse" | "amfi" | "manual" };
+type HoldingValue = {
+  holding: Holding;
+  invested: number;
+  price: Price | null;
+  value: number | null;
+  gain: number | null;
+  gain_pct: number | null;
+  maturity_value: number | null;
+};
+type Portfolio = {
+  holdings: HoldingValue[];
+  invested: number;
+  value: number;
+  gain: number;
+  gain_pct: number | null;
+  unvalued: number;
+  allocation: { kind: Holding["kind"]; share: number }[];
+};
+type Instrument = { code: string; name: string; price: number; as_of: string };
+
+const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+const exact = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
+const longDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+const signed = (n: number) => `${n >= 0 ? "+" : "−"}${inr.format(Math.abs(n))}`;
+const pct = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%`;
+const KIND_NAMES = { stock: "Stocks & ETFs", fund: "Mutual funds", fd: "Fixed deposits" };
+const SOURCE_NAMES = { nse: "NSE close", amfi: "NAV", manual: "your price" };
+
+async function send(url: string, method: string, body?: unknown): Promise<string | null> {
+  const response = await fetch(url, {
+    method,
+    credentials: "same-origin",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(() => null);
+  if (response?.ok) return null;
+  const error = response ? await response.json().catch(() => ({})) : {};
+  return error.message || "Could not save that. Try again.";
+}
+
+// --- Income, inside the Finance card ---
+
+export function Income({ spent }: { spent: number | null }) {
+  const [income, setIncome] = useState<IncomeView | null | "error">(null);
+  const [draft, setDraft] = useState<{ name: string; amount: string }[]>([]);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    const response = await fetch("/v1/finance/income", { credentials: "same-origin" }).catch(() => null);
+    if (!response?.ok) return setIncome("error");
+    const view: IncomeView = await response.json();
+    setIncome(view);
+    setDraft(view.sources.map((s) => ({ name: s.name, amount: String(s.amount) })));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  if (income === null) return null;
+  if (income === "error") return <p className="muted small">Income is unavailable right now.</p>;
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    const sources = draft.filter((s) => s.name.trim()).map((s) => ({ name: s.name.trim(), amount: Math.round(Number(s.amount) || 0) }));
+    setError((await send("/v1/finance/income", "PUT", { sources })) ?? "");
+    await load();
+  }
+
+  const update = (index: number, field: "name" | "amount", value: string) =>
+    setDraft(draft.map((s, i) => (i === index ? { ...s, [field]: value } : s)));
+  const saved = spent === null ? null : income.total - spent;
+
+  return (
+    <>
+      {income.total > 0 && saved !== null && (
+        <div className="stats">
+          <div>
+            <span className="label">Income</span>
+            <span className="value">{inr.format(income.total)}</span>
+          </div>
+          <div>
+            <span className="label">Left this month</span>
+            <span className={`value${saved < 0 ? " down" : ""}`}>{inr.format(saved)}</span>
+          </div>
+          <div>
+            <span className="label">Savings rate</span>
+            <span className={`value${saved < 0 ? " down" : ""}`}>{Math.round((saved / income.total) * 100)}%</span>
+          </div>
+        </div>
+      )}
+      <details>
+        <summary>
+          {income.total > 0 ? `Income: ${inr.format(income.total)} a month` : "Add your monthly income"}
+        </summary>
+        <form className="stack" onSubmit={save}>
+          {draft.map((s, i) => (
+            <div key={i} className="row even">
+              <input aria-label="Source" placeholder="Source, e.g. Salary" value={s.name} maxLength={40} onChange={(e) => update(i, "name", e.target.value)} />
+              <input
+                aria-label="Amount a month"
+                placeholder="₹ a month"
+                inputMode="numeric"
+                value={s.amount}
+                onChange={(e) => update(i, "amount", e.target.value.replace(/[^\d]/g, ""))}
+              />
+            </div>
+          ))}
+          <button type="button" className="link quiet" onClick={() => setDraft([...draft, { name: "", amount: "" }])}>
+            + Add a source
+          </button>
+          <button type="submit">Save income</button>
+          <p className="muted small">Left this month is income minus the bank debits the CFO has seen this month.</p>
+        </form>
+      </details>
+      {error && <p className="error">{error}</p>}
+    </>
+  );
+}
+
+// --- Investments ---
+
+type Data = { state: "loading" } | { state: "ready"; portfolio: Portfolio } | { state: "unavailable"; requestId?: string };
+
+export function InvestmentsCard() {
+  const [data, setData] = useState<Data>({ state: "loading" });
+  const [editing, setEditing] = useState<Holding | "new" | null>(null);
+  const [error, setError] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const response = await fetch("/v1/finance/portfolio", { credentials: "same-origin" });
+      if (response.ok) return setData({ state: "ready", portfolio: await response.json() });
+      const body = await response.json().catch(() => ({}));
+      setData({ state: "unavailable", requestId: body.request_id });
+    } catch {
+      setData({ state: "unavailable" });
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  async function remove(holding: Holding) {
+    if (!window.confirm(`Remove ${holding.name}?`)) return;
+    setError((await send(`/v1/finance/holdings/${holding.id}`, "DELETE")) ?? "");
+    await refresh();
+  }
+
+  if (data.state === "loading") return <Skeleton lines={4} />;
+  if (data.state === "unavailable") {
+    return (
+      <section className="card">
+        <h2>Investments</h2>
+        <p className="muted">Investments are unavailable right now.</p>
+        {data.requestId && <p className="muted small">Request ID: {data.requestId}</p>}
+      </section>
+    );
+  }
+
+  const { portfolio } = data;
+  return (
+    <section className="card">
+      <h2>Investments</h2>
+      {portfolio.holdings.length > 0 && (
+        <>
+          <div className="stats">
+            <div>
+              <span className="label">Value</span>
+              <span className="value">{inr.format(portfolio.value)}</span>
+            </div>
+            <div>
+              <span className="label">Invested</span>
+              <span className="value">{inr.format(portfolio.invested)}</span>
+            </div>
+            <div>
+              <span className="label">Gain</span>
+              <span className={`value${portfolio.gain < 0 ? " down" : ""}`}>
+                {portfolio.gain_pct === null ? "—" : pct(portfolio.gain_pct)}
+              </span>
+            </div>
+          </div>
+          <p className="muted small">
+            {portfolio.allocation.map((a) => `${KIND_NAMES[a.kind]} ${Math.round(a.share * 100)}%`).join(" · ")}
+            {portfolio.unvalued > 0 && ` · ${portfolio.unvalued} counted at cost until priced`}
+          </p>
+        </>
+      )}
+      {portfolio.holdings.map((v) =>
+        editing !== "new" && editing?.id === v.holding.id ? (
+          <HoldingForm key={v.holding.id} initial={v.holding} done={() => setEditing(null)} refresh={refresh} />
+        ) : (
+          <HoldingRow key={v.holding.id} value={v} edit={() => setEditing(v.holding)} remove={() => remove(v.holding)} />
+        ),
+      )}
+      {editing === "new" ? (
+        <HoldingForm done={() => setEditing(null)} refresh={refresh} />
+      ) : (
+        <button type="button" className="secondary" onClick={() => setEditing("new")}>
+          Add a holding
+        </button>
+      )}
+      {error && <p className="error">{error}</p>}
+      <p className="muted small">Official end-of-day prices: NSE closing prices and AMFI NAVs. FD values are estimates from the rate.</p>
+    </section>
+  );
+}
+
+function HoldingRow({ value: v, edit, remove }: { value: HoldingValue; edit: () => void; remove: () => void }) {
+  const h = v.holding;
+  let detail: string;
+  if (h.kind === "fd") {
+    detail = `${h.rate}% · matures ${longDate(h.maturity_date)}${v.maturity_value ? ` · ${inr.format(v.maturity_value)} then` : ""} · estimated`;
+  } else {
+    const price = v.price ? `${exact.format(v.price.price)} ${SOURCE_NAMES[v.price.source]}, ${shortDate(v.price.as_of)}` : "No price yet";
+    const amount = h.kind === "stock" ? `${h.quantity} × avg ${exact.format(h.avg_price)}` : h.units ? `${h.units} units` : "Units not entered yet";
+    detail = `${h.kind === "stock" ? `${h.symbol} · ` : ""}${amount} · ${price}`;
+  }
+  return (
+    <div className="item">
+      <div className="workout-head">
+        <strong>{h.name}</strong>
+        <span className="tabular">{v.value === null ? inr.format(v.invested) : inr.format(v.value)}</span>
+      </div>
+      <div className="muted small">{detail}</div>
+      <div className="workout-head">
+        <span className={`small${v.gain !== null && v.gain < 0 ? " down" : ""}`}>
+          {v.gain === null || v.gain_pct === null ? `Invested ${inr.format(v.invested)}` : `${signed(v.gain)} (${pct(v.gain_pct)}) on ${inr.format(v.invested)}`}
+        </span>
+        <span>
+          <button type="button" className="link quiet" onClick={edit}>
+            Edit
+          </button>{" "}
+          <button type="button" className="link" onClick={remove}>
+            Remove
+          </button>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+const KINDS: { kind: Holding["kind"]; label: string }[] = [
+  { kind: "stock", label: "Stock / ETF" },
+  { kind: "fund", label: "Mutual fund" },
+  { kind: "fd", label: "FD" },
+];
+
+const text = (n: number | null | undefined) => (n === null || n === undefined ? "" : String(n));
+const num = (s: string) => (s.trim() === "" ? null : Number(s));
+
+function HoldingForm({ initial, done, refresh }: { initial?: Holding; done: () => void; refresh: () => Promise<void> }) {
+  const [kind, setKind] = useState<Holding["kind"]>(initial?.kind ?? "stock");
+  const [picked, setPicked] = useState<{ code: string; name: string } | null>(
+    initial?.kind === "stock" ? { code: initial.symbol, name: initial.name } : initial?.kind === "fund" ? { code: initial.scheme_code, name: initial.name } : null,
+  );
+  const [f, setF] = useState<Record<string, string>>(() => {
+    const i = initial as Partial<Omit<StockIn, "kind"> & Omit<FundIn, "kind"> & Omit<DepositIn, "kind">> | undefined;
+    return {
+      name: initial?.kind === "fd" ? initial.name : "",
+      quantity: text(i?.quantity),
+      avg_price: text(i?.avg_price),
+      invested: text(i?.invested),
+      units: text(i?.units),
+      manual_price: text(i?.manual_price),
+      manual_price_on: i?.manual_price_on ?? "",
+      principal: text(i?.principal),
+      rate: text(i?.rate),
+      start_date: i?.start_date ?? "",
+      maturity_date: i?.maturity_date ?? "",
+    };
+  });
+  const [paidOut, setPaidOut] = useState(initial?.kind === "fd" ? initial.interest_paid_out : false);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const set = (field: string) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [field]: e.target.value });
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    const manual = { manual_price: num(f.manual_price), manual_price_on: f.manual_price_on || null };
+    let body: HoldingIn;
+    if (kind === "fd") {
+      body = {
+        kind,
+        name: f.name.trim(),
+        principal: Number(f.principal),
+        rate: Number(f.rate),
+        start_date: f.start_date,
+        maturity_date: f.maturity_date,
+        interest_paid_out: paidOut,
+      };
+    } else if (!picked) {
+      return setError(kind === "stock" ? "Find and pick the stock or ETF first." : "Find and pick the fund first.");
+    } else if (kind === "stock") {
+      body = { kind, symbol: picked.code, name: picked.name, quantity: Number(f.quantity), avg_price: Number(f.avg_price), ...manual };
+    } else {
+      body = { kind, scheme_code: picked.code, name: picked.name, invested: Number(f.invested), units: num(f.units), ...manual };
+    }
+    setSaving(true);
+    const failed = await send(initial ? `/v1/finance/holdings/${initial.id}` : "/v1/finance/holdings", initial ? "PUT" : "POST", body);
+    setSaving(false);
+    if (failed) return setError(failed);
+    await refresh();
+    done();
+  }
+
+  const decimal = { inputMode: "decimal" as const, pattern: "[0-9]*[.]?[0-9]*" };
+  return (
+    <form className="stack item" onSubmit={save}>
+      {!initial && (
+        <div className="chips">
+          {KINDS.map((k) => (
+            <button
+              key={k.kind}
+              type="button"
+              className={`chip${kind === k.kind ? " on" : ""}`}
+              onClick={() => {
+                setKind(k.kind);
+                setPicked(null);
+              }}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {kind !== "fd" && <Picker kind={kind} picked={picked} pick={setPicked} />}
+      {kind === "stock" && (
+        <div className="row even">
+          <input aria-label="Quantity" placeholder="Quantity" {...decimal} value={f.quantity} onChange={set("quantity")} required />
+          <input aria-label="Average price" placeholder="Avg buy price ₹" {...decimal} value={f.avg_price} onChange={set("avg_price")} required />
+        </div>
+      )}
+      {kind === "fund" && (
+        <div className="row even">
+          <input aria-label="Amount invested" placeholder="Invested ₹" {...decimal} value={f.invested} onChange={set("invested")} required />
+          <input aria-label="Units" placeholder="Units (once allotted)" {...decimal} value={f.units} onChange={set("units")} />
+        </div>
+      )}
+      {kind !== "fd" && (
+        <details open={Boolean(f.manual_price)}>
+          <summary className="small">Price missing or late? Enter it</summary>
+          <div className="row even">
+            <input aria-label="Your price" placeholder={kind === "stock" ? "Price ₹" : "NAV ₹"} {...decimal} value={f.manual_price} onChange={set("manual_price")} />
+            <input aria-label="Price date" type="date" value={f.manual_price_on} onChange={set("manual_price_on")} required={Boolean(f.manual_price)} />
+          </div>
+          <p className="muted small">Used until an official price with a later date is available.</p>
+        </details>
+      )}
+      {kind === "fd" && (
+        <>
+          <input aria-label="Bank" placeholder="Bank or label" value={f.name} maxLength={80} onChange={set("name")} required />
+          <div className="row even">
+            <input aria-label="Principal" placeholder="Principal ₹" {...decimal} value={f.principal} onChange={set("principal")} required />
+            <input aria-label="Interest rate" placeholder="Rate % a year" {...decimal} value={f.rate} onChange={set("rate")} required />
+          </div>
+          <div className="row even">
+            <label className="small">
+              Start
+              <input type="date" value={f.start_date} onChange={set("start_date")} required />
+            </label>
+            <label className="small">
+              Matures
+              <input type="date" value={f.maturity_date} onChange={set("maturity_date")} required />
+            </label>
+          </div>
+          <label className="check small">
+            <input type="checkbox" checked={paidOut} onChange={(e) => setPaidOut(e.target.checked)} />
+            Interest is paid out (not added to the deposit)
+          </label>
+        </>
+      )}
+      <div className="actions">
+        <button type="submit" disabled={saving}>
+          {saving ? "Saving…" : initial ? "Save" : "Add"}
+        </button>
+        <button type="button" className="text" onClick={done}>
+          Cancel
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+    </form>
+  );
+}
+
+function Picker({ kind, picked, pick }: { kind: "stock" | "fund"; picked: { code: string; name: string } | null; pick: (p: { code: string; name: string } | null) => void }) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Instrument[] | null>(null);
+  const [error, setError] = useState("");
+  const [finding, setFinding] = useState(false);
+
+  async function find() {
+    if (!query.trim()) return;
+    setFinding(true);
+    setError("");
+    const url = `/v1/finance/${kind === "stock" ? "stocks" : "funds"}?q=${encodeURIComponent(query.trim())}`;
+    const response = await fetch(url, { credentials: "same-origin" }).catch(() => null);
+    if (response?.ok) setResults(await response.json());
+    else setError((response && (await response.json().catch(() => ({}))).message) || "Search is unavailable right now.");
+    setFinding(false);
+  }
+
+  if (picked) {
+    return (
+      <div className="workout-head">
+        <span className="small">
+          <strong>{picked.name}</strong> <span className="muted">· {kind === "stock" ? `NSE ${picked.code}` : `AMFI ${picked.code}`}</span>
+        </span>
+        <button type="button" className="link quiet" onClick={() => pick(null)}>
+          Change
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="stack">
+      <div className="row search">
+        <input
+          aria-label={kind === "stock" ? "NSE symbol or name" : "Fund name"}
+          placeholder={kind === "stock" ? "NSE symbol or name" : "Fund name, e.g. flexi cap direct growth"}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              find();
+            }
+          }}
+        />
+        <button type="button" className="secondary" disabled={finding} onClick={find}>
+          {finding ? "…" : "Find"}
+        </button>
+      </div>
+      {results?.length === 0 && <p className="muted small">Nothing found. Try fewer words.</p>}
+      {results?.map((r) => (
+        <button key={r.code} type="button" className="pick" onClick={() => pick({ code: r.code, name: r.name })}>
+          <span>{r.name}</span>
+          <span className="muted small">
+            {kind === "stock" ? r.code : `Code ${r.code}`} · {exact.format(r.price)} on {shortDate(r.as_of)}
+          </span>
+        </button>
+      ))}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}

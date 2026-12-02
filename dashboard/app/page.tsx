@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { BodyCard } from "./body";
+import { Income, InvestmentsCard } from "./finance";
 import { GrowthCard } from "./growth";
 import { MealsCard } from "./meals";
 import { SkinCard } from "./skin";
@@ -112,6 +113,7 @@ export default function Home() {
         {signedIn && tab === "more" && (
           <>
             <FinanceCard finance={finance} />
+            <InvestmentsCard />
             <GrowthCard />
           </>
         )}
@@ -174,6 +176,7 @@ function FinanceCard({ finance }: { finance: Extract<Finance, { state: "ready" |
         <h2>Finance</h2>
         <p className="muted">Finance is unavailable right now.</p>
         {finance.requestId && <p className="muted small">Request ID: {finance.requestId}</p>}
+        <Income spent={null} />
       </section>
     );
   }
@@ -218,6 +221,7 @@ function FinanceCard({ finance }: { finance: Extract<Finance, { state: "ready" |
           </ul>
         )}
       </details>
+      <Income spent={total} />
       {!summary.spending_complete && (
         <p className="muted small">The CFO no longer holds every transaction from this month, so totals may be low.</p>
       )}

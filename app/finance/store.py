@@ -1,0 +1,46 @@
+"""Firestore storage for Finance. The Finance module owns the `finance_*` collections;
+no other module reads or writes them. Bank transactions and the balance stay in the CFO."""
+
+from app.finance.income import Income
+from app.finance.investments import HOLDING, Deposit, Fund, PriceCache, Stock
+from app.platform import firestore
+
+INCOME = "finance_income"
+HOLDINGS = "finance_holdings"
+PRICES = "finance_prices"
+
+
+class FinanceStore:
+    def _holdings(self):
+        return firestore.client().collection(HOLDINGS)
+
+    def income(self) -> Income | None:
+        snapshot = firestore.client().collection(INCOME).document("current").get()
+        return Income.model_validate(snapshot.to_dict()) if snapshot.exists else None
+
+    def put_income(self, income: Income) -> None:
+        firestore.client().collection(INCOME).document("current").set(income.model_dump(mode="json"))
+
+    def holdings(self) -> list[Stock | Fund | Deposit]:
+        return [HOLDING.validate_python(doc.to_dict()) for doc in self._holdings().stream()]
+
+    def put_holding(self, holding: Stock | Fund | Deposit) -> None:
+        self._holdings().document(holding.id).set(holding.model_dump(mode="json"))
+
+    def delete_holding(self, holding_id: str) -> bool:
+        document = self._holdings().document(holding_id)
+        if not document.get().exists:
+            return False
+        document.delete()
+        return True
+
+    def prices(self) -> PriceCache | None:
+        snapshot = firestore.client().collection(PRICES).document("latest").get()
+        return PriceCache.model_validate(snapshot.to_dict()) if snapshot.exists else None
+
+    def put_prices(self, cache: PriceCache) -> None:
+        firestore.client().collection(PRICES).document("latest").set(cache.model_dump(mode="json"))
+
+
+def get_finance_store() -> FinanceStore:
+    return FinanceStore()
