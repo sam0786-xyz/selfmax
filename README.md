@@ -14,7 +14,7 @@ app/
   finance/    # client for the Personal CFO's summary endpoint
   body/       # workouts (splits, log, progression) and meals (Gemini estimate from text or photo, you confirm, daily totals)
   skin/
-  growth/
+  growth/     # goals and milestones, weekly priorities, Gemini next-step suggestions on request
 dashboard/    # Next.js static export, built into dashboard/out
 tests/
 docs/

@@ -412,7 +412,7 @@ Use domain ownership rather than one giant shared database.
 | Finance | Existing CFO Firestore and its existing application |
 | Body | `body` collections in the SELFMAX Firestore database |
 | Skin | `skin` collections in the SELFMAX Firestore database |
-| Growth | `growth` collections in the SELFMAX Firestore database |
+| Growth | `growth` collections in the SELFMAX Firestore database: goals with their milestones (`growth_goals`) and weekly priorities (`growth_weeks`) |
 | Platform | `platform` collections: recommendations and their decisions (`platform_recommendations`), the decision audit trail (`platform_audit`), and model usage (`platform_model_usage`) |
 | Photographs | Private Apple Photos album on the user's devices; not uploaded in the initial scope |
 
@@ -459,7 +459,7 @@ Classification must be enforced by application policy, not left to an LLM to dec
 | Processor | Allowed data | Conditions |
 |---|---|---|
 | Google Cloud (Cloud Run, Firestore, Cloud Scheduler) | A, B, C | Hosting and storage for SELFMAX and the CFO, in separate projects |
-| Gemini API, paid tier | A; B (meal descriptions for nutrition estimates, see [SELFMAX model calls](#selfmax-model-calls); meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
+| Gemini API, paid tier | A; B (meal descriptions for nutrition estimates, and a goal's title, kind and milestone titles for next-step suggestions, see [SELFMAX model calls](#selfmax-model-calls); meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
 
 Storage and model processing are separate decisions: Google Cloud storing a record does not permit sending it to Gemini. Body and skin photographs are not sent to any model in the initial scope. A photo that is analysed but not stored has still left the device, so the provider's retention terms apply to it.
 
@@ -535,6 +535,7 @@ Every task is registered in `app/platform/model.py` with its data class and outp
 | Task | Data class | What Gemini receives | Output tokens (incl. thinking) |
 |---|---|---|---|
 | `body.meal_estimate` | B | The meal description the user typed or dictated, nothing else | 1,024 |
+| `growth.next_steps` | B | One goal's title and kind, and the titles of its done and open milestones, only when the user taps "Suggest next steps". Due dates, other goals, and weekly plans are not sent | 1,024 |
 | `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged | 1,024 |
 
 Limits are counted per UTC day and month in the `platform_model_usage` Firestore collection. A call is refused if the limit would be crossed at its worst case (one token per input character, every output token used):
@@ -544,7 +545,7 @@ Limits are counted per UTC day and month in the `platform_model_usage` Firestore
 | Daily | 40 | $0.10 |
 | Monthly | 600 | $2.00 (about ₹170) |
 
-Measured on 2026-12-02: a meal estimate is about 690 input and 375–500 output tokens, about $0.004–0.005, so 4 meals a day costs about ₹45 a month. A photo estimate is about 1,850 input and 520–610 output tokens, about $0.007, and takes about 7–8 seconds. Every image passes through `app/platform/images.py` inside `call_model()`, so no caller can send one with metadata. The worst-case check counts an image as 3,000 input tokens. A refused or failed estimate falls back to entering the meal by hand.
+Measured on 2026-12-02: a meal estimate is about 690 input and 375–500 output tokens, about $0.004–0.005, so 4 meals a day costs about ₹45 a month. A photo estimate is about 1,850 input and 520–610 output tokens, about $0.007, and takes about 7–8 seconds. A next-step suggestion is about 440 input and 350 output tokens, about $0.003. Every image passes through `app/platform/images.py` inside `call_model()`, so no caller can send one with metadata. The worst-case check counts an image as 3,000 input tokens. A refused or failed estimate falls back to entering the meal by hand.
 
 ### Model selection principles
 
@@ -644,6 +645,9 @@ The daily overview (`GET /v1/today`) asks each agent for recommendations every t
 | Body | Progression stall | An exercise done in the last 14 days has the same top weight for 3 sessions in a row without more reps |
 | Body | Nutrition | 3 logged days in a row, ending yesterday, under the protein target or more than 10% over the calorie target (targets are optional, set in the Meals card) |
 | Finance | Review | The CFO has bank transactions marked for review |
+| Growth | Weekly priorities | No priorities picked yet this week (weeks start Monday) while active goals have open milestones; names last week's unfinished priorities to carry over or drop |
+| Growth | Overdue milestone | An open milestone is past its due date |
+| Growth | Stalled goal | An active goal has had no milestone finished for 14 days (counting from its creation); names the next open milestone |
 | Finance | Spending pace | From day 5 of the month, bank debits so far per day would use up the balance at least 2 days before month-end |
 
 A recommendation's ID comes from a key naming the condition behind it, such as the first day of a low-protein run. A dismissed recommendation therefore stays dismissed while that condition lasts, and only a new condition raises a new one. A recommendation whose condition has cleared is not shown.
@@ -806,6 +810,8 @@ Keep this stage deliberately thin: sign-in, routing, and one Finance summary car
 **Exit criteria:** the user has a useful daily overview and can safely manage recommendations.
 
 ### Stage 4: Growth Agent
+
+First slice (done): goals of four kinds (career, learning, project, personal) with ordered milestones, up to three weekly priorities chosen from open milestones, the week's progress, Gemini next-step suggestions on request, and the Growth rules in the daily overview. Projects are goals of kind `project`. Learning sessions come in a later slice.
 
 - Create the Growth module.
 - Implement goals, projects, milestones, and learning sessions.

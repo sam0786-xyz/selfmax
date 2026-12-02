@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { BodyCard } from "./body";
+import { GrowthCard } from "./growth";
 import { MealsCard } from "./meals";
 import { TodayCard } from "./today";
 
@@ -55,6 +56,7 @@ export default function Home() {
       {(finance.state === "ready" || finance.state === "unavailable") && <FinanceCard finance={finance} />}
       {(finance.state === "ready" || finance.state === "unavailable") && <BodyCard />}
       {(finance.state === "ready" || finance.state === "unavailable") && <MealsCard />}
+      {(finance.state === "ready" || finance.state === "unavailable") && <GrowthCard />}
     </main>
   );
 }

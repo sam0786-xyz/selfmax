@@ -39,6 +39,7 @@ class Task:
 TASKS = {
     "body.meal_estimate": Task(DataClass.PERSONAL, max_output_tokens=1024),
     "body.meal_photo_estimate": Task(DataClass.PERSONAL, max_output_tokens=1024),
+    "growth.next_steps": Task(DataClass.PERSONAL, max_output_tokens=1024),
 }
 
 # Approved processors: SELFMAX sends no Class C data to Gemini.

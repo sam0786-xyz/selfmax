@@ -44,6 +44,7 @@ MAX_EDITED_PAYLOAD_BYTES = 2000
 ALLOWED_ACTIONS: dict[Domain, set[ActionType]] = {
     Domain.BODY: {ActionType.REVIEW},
     Domain.FINANCE: {ActionType.REVIEW},
+    Domain.GROWTH: {ActionType.REVIEW},
 }
 
 # A `review` asks the user to look at something; approving it acknowledges it.
