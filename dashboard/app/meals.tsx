@@ -108,7 +108,7 @@ export function MealsCard() {
 
   return (
     <section className="card">
-      <h2>Meals</h2>
+      <h2>Food log</h2>
       {data.state === "loading" && <p className="muted">Loading…</p>}
       {data.state === "unavailable" && (
         <>

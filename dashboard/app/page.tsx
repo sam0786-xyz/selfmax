@@ -7,7 +7,9 @@ import { GrowthCard } from "./growth";
 import { MealsCard } from "./meals";
 import { SkinCard } from "./skin";
 import { SkinCheckInCard } from "./skin-checkin";
-import { TodayCard } from "./today";
+import { Tab, Tiles } from "./tiles";
+import { UpNext } from "./today";
+import { Icon, IconName, Skeleton } from "./ui";
 
 // Mirrors FinanceSummary in app/finance/client.py (CFO contract v1).
 type FinanceSummary = {
@@ -41,27 +43,90 @@ async function loadFinance(): Promise<Finance> {
   }
 }
 
+const TABS: { tab: Tab; label: string; icon: IconName }[] = [
+  { tab: "today", label: "Today", icon: "today" },
+  { tab: "body", label: "Body", icon: "body" },
+  { tab: "meals", label: "Meals", icon: "meals" },
+  { tab: "skin", label: "Skin", icon: "skin" },
+  { tab: "more", label: "More", icon: "more" },
+];
+
+// The tab lives in the URL hash (#body, #skin, ...), so the back gesture and reloads keep your place.
+function tabFromHash(): Tab {
+  const hash = window.location.hash.slice(1);
+  return TABS.find((t) => t.tab === hash)?.tab ?? "today";
+}
+
 export default function Home() {
   const [finance, setFinance] = useState<Finance>({ state: "loading" });
+  const [tab, setTab] = useState<Tab>("today");
+  const [date, setDate] = useState("");
   const refresh = useCallback(() => loadFinance().then(setFinance), []);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    const sync = () => {
+      setTab(tabFromHash());
+      setDate(new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }));
+      window.scrollTo(0, 0);
+    };
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+
+  const signedIn = finance.state === "ready" || finance.state === "unavailable";
+  const title = signedIn ? TABS.find((t) => t.tab === tab)?.label : "SELFMAX";
+
   return (
-    <main>
-      <h1>SELFMAX</h1>
-      {finance.state === "loading" && <p className="muted">Loading…</p>}
-      {finance.state === "signed-out" && <SignIn onSignedIn={refresh} />}
-      {(finance.state === "ready" || finance.state === "unavailable") && <TodayCard />}
-      {(finance.state === "ready" || finance.state === "unavailable") && <FinanceCard finance={finance} />}
-      {(finance.state === "ready" || finance.state === "unavailable") && <BodyCard />}
-      {(finance.state === "ready" || finance.state === "unavailable") && <MealsCard />}
-      {(finance.state === "ready" || finance.state === "unavailable") && <GrowthCard />}
-      {(finance.state === "ready" || finance.state === "unavailable") && <SkinCard />}
-      {(finance.state === "ready" || finance.state === "unavailable") && <SkinCheckInCard />}
-    </main>
+    <div className="app">
+      <header className="app-header">
+        <span className="date">{date || "\u00a0"}</span>
+        <h1>{title}</h1>
+      </header>
+      <main className="screen">
+        {finance.state === "loading" && (
+          <>
+            <Skeleton lines={4} />
+            <Skeleton />
+          </>
+        )}
+        {finance.state === "signed-out" && <SignIn onSignedIn={refresh} />}
+        {signedIn && tab === "today" && (
+          <>
+            <UpNext />
+            <Tiles finance={finance.state === "ready" ? finance : { state: "unavailable" }} />
+          </>
+        )}
+        {signedIn && tab === "body" && <BodyCard />}
+        {signedIn && tab === "meals" && <MealsCard />}
+        {signedIn && tab === "skin" && (
+          <>
+            <SkinCard />
+            <SkinCheckInCard />
+          </>
+        )}
+        {signedIn && tab === "more" && (
+          <>
+            <FinanceCard finance={finance} />
+            <GrowthCard />
+          </>
+        )}
+      </main>
+      {signedIn && (
+        <nav className="tabbar" aria-label="Sections">
+          {TABS.map((t) => (
+            <a key={t.tab} href={`#${t.tab}`} aria-current={tab === t.tab ? "page" : undefined}>
+              <Icon name={t.icon} size={22} />
+              {t.label}
+            </a>
+          ))}
+        </nav>
+      )}
+    </div>
   );
 }
 

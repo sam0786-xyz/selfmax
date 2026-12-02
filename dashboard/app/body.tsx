@@ -86,7 +86,7 @@ export function BodyCard() {
 
   return (
     <section className="card">
-      <h2>Body</h2>
+      <h2>Workouts</h2>
       {data.state === "loading" && <p className="muted">Loading…</p>}
       {data.state === "unavailable" && (
         <>

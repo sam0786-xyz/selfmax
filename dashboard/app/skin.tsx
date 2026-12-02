@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { Ingredients } from "./skin-ingredients";
+import { Skeleton } from "./ui";
 
 // Mirror ProductView, Routines, RoutineToday and SkinToday in app/skin/routines.py, and Conflict and CheckDraft in app/skin/conflicts.py.
 type Routine = "morning" | "evening";
@@ -82,11 +83,11 @@ export function SkinCard() {
     return Boolean(response?.ok);
   };
 
-  if (data.state === "loading") return null;
+  if (data.state === "loading") return <Skeleton lines={4} />;
   if (data.state === "unavailable") {
     return (
       <section className="card">
-        <h2>Skin</h2>
+        <h2>Routines</h2>
         <p className="muted">Skin is unavailable right now.</p>
         {data.requestId && <p className="muted small">Request ID: {data.requestId}</p>}
       </section>
@@ -99,7 +100,7 @@ export function SkinCard() {
 
   return (
     <section className="card">
-      <h2>Skin</h2>
+      <h2>Routines</h2>
       {order.map((routine) => (
         <RoutineLog key={routine} date={today.date} today={today[routine]} hasSteps={routines[routine].length > 0} change={change} />
       ))}
@@ -207,7 +208,7 @@ function RoutineEditor({
   return (
     <details>
       <summary>
-        Routines
+        Edit routines
         {conflicts.length > 0 && <span className="muted small"> · {conflicts.length} possible conflict{conflicts.length > 1 ? "s" : ""}</span>}
       </summary>
       <Conflicts conflicts={conflicts} hasSteps={routines.morning.length + routines.evening.length > 0} />

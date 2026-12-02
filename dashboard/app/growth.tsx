@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Skeleton } from "./ui";
+
 // Mirror Goal, Milestone, WeekView and SuggestionDraft in app/growth/goals.py.
 const KINDS = ["career", "learning", "project", "personal"] as const;
 type Kind = (typeof KINDS)[number];
@@ -65,7 +67,7 @@ export function GrowthCard() {
     return response;
   }
 
-  if (data.state === "loading") return null;
+  if (data.state === "loading") return <Skeleton lines={4} />;
   if (data.state === "unavailable") {
     return (
       <section className="card">

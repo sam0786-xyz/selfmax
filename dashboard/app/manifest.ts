@@ -9,8 +9,8 @@ export default function manifest(): MetadataRoute.Manifest {
     short_name: "SELFMAX",
     start_url: "/",
     display: "standalone",
-    background_color: "#161615",
-    theme_color: "#2f5d50",
+    background_color: "#101411",
+    theme_color: "#005f3a",
     icons: [{ src: "/icon.png", sizes: "512x512", type: "image/png" }],
   };
 }
