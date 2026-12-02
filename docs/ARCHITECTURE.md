@@ -237,7 +237,7 @@ A personal training and nutrition tracking system.
 - Meal logging, including photograph-assisted capture (the photo is sent for recognition and not stored).
 - Food items, portions, calories, and macronutrients.
 - Workout plans and workout history.
-- Exercises, sets, repetitions, loads, and progression.
+- Exercises, sets, repetitions, loads, and progression. Workouts are entered by picking an exercise from a built-in list of common gym exercises and cardio machines (`app/body/exercises.py`; any other name can be typed) and filling in kg and reps for each set, or minutes and optional distance for cardio. The older one-line text log is still accepted.
 - Recovery and activity trends.
 - Weight and body measurements.
 - Dated physique progress photographs, kept in a private Apple Photos album; SELFMAX stores only the date and notes.
@@ -470,9 +470,9 @@ Skin check-ins the user records (an overall rating, cosmetic concerns such as ac
 | Processor | Allowed data | Conditions |
 |---|---|---|
 | Google Cloud (Cloud Run, Firestore, Cloud Scheduler) | A, B, C | Hosting and storage for SELFMAX and the CFO, in separate projects |
-| Gemini API, paid tier | A; B (meal descriptions for nutrition estimates, a goal's title, kind and milestone titles for next-step suggestions, recent skin check-ins with routine product names and key ingredients for skin summaries, and routine product names, key ingredients and weekdays for routine checks, see [SELFMAX model calls](#selfmax-model-calls); meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
+| Gemini API, paid tier | A; B (meal descriptions for nutrition estimates, a goal's title, kind and milestone titles for next-step suggestions, recent skin check-ins with routine product names and key ingredients for skin summaries, routine product names, key ingredients and weekdays for routine checks, and a skincare product's name and brand, or a photo of its packaging, for filling in its key ingredients, see [SELFMAX model calls](#selfmax-model-calls); meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
 
-Storage and model processing are separate decisions: Google Cloud storing a record does not permit sending it to Gemini. Body and skin photographs are not sent to any model in the initial scope. A photo that is analysed but not stored has still left the device, so the provider's retention terms apply to it.
+Storage and model processing are separate decisions: Google Cloud storing a record does not permit sending it to Gemini. Body and skin photographs are not sent to any model in the initial scope; a product packaging photo is not a skin photograph, and the dashboard says never to photograph skin for it. A photo that is analysed but not stored has still left the device, so the provider's retention terms apply to it.
 
 Adding a processor or widening what it may receive requires updating this table first.
 
@@ -551,6 +551,9 @@ Every task is registered in `app/platform/model.py` with its data class and outp
 | `skin.routine_check` | B | Only when the user taps "Check with Gemini": the current routines' product names, key ingredients and weekdays, and the conflicts the fixed rules already found. No brands, record IDs, check-ins, or photos. Findings naming a product not in the routines are dropped | 1,024 |
 | `skin.ingredient_explain` | A | Only when the user taps "Explain" for a key ingredient the built-in guide does not cover: that one ingredient's name without its strength, which says nothing about the user. The explanation is saved in `skin_ingredients`, so each ingredient is sent once | 1,024 |
 | `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged | 1,024 |
+| `skin.product_lookup` | A | Only when the user taps "Find ingredients": the product name and optional brand they typed. The only task allowed Google Search (grounding); it returns plain-text notes and the sites it used | 2,048 |
+| `skin.product_notes` | A | The notes `skin.product_lookup` just returned, with the name and brand, to turn them into a draft of name, brand, and key ingredients. A separate call because the model skips searching when asked for structured output | 1,024 |
+| `skin.product_photo` | B | Only when the user picks "From a photo": one photo of a product's packaging, re-encoded like meal photos, to read its name, brand, and key ingredients. Not stored or logged | 1,024 |
 
 Limits are counted per UTC day and month in the `platform_model_usage` Firestore collection. A call is refused if the limit would be crossed at its worst case (one token per input character, every output token used):
 
@@ -560,6 +563,8 @@ Limits are counted per UTC day and month in the `platform_model_usage` Firestore
 | Monthly | 600 | $2.00 (about ₹170) |
 
 Measured on 2026-12-02: a meal estimate is about 690 input and 375–500 output tokens, about $0.004–0.005, so 4 meals a day costs about ₹45 a month. A photo estimate is about 1,850 input and 520–610 output tokens, about $0.007, and takes about 7–8 seconds. A next-step suggestion is about 440 input and 350 output tokens, about $0.003. Every image passes through `app/platform/images.py` inside `call_model()`, so no caller can send one with metadata. The worst-case check counts an image as 3,000 input tokens. A refused or failed estimate falls back to entering the meal by hand.
+
+Google Search grounding is counted at $14 per 1,000 search queries (any free allowance is ignored), and the worst case reserves 3 queries, so a product lookup reserves about $0.06 and the daily cost limit allows about two or three lookups a day. Lookups and photo reads only fill in a draft the user checks; if one is refused or fails, the ingredients are entered by hand.
 
 ### Model selection principles
 

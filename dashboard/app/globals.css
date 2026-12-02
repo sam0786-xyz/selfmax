@@ -420,7 +420,8 @@ label.button.disabled {
   opacity: 0.5;
 }
 
-button.secondary {
+button.secondary,
+label.button.secondary {
   background: var(--card);
   color: var(--text);
   border-color: var(--border);
@@ -787,4 +788,18 @@ button.pick {
   color: var(--text);
   font-weight: 500;
   text-align: left;
+}
+
+/* --- Body: exercise rows with one line per set --- */
+
+.exercise {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.set-row {
+  display: grid;
+  grid-template-columns: 48px 1fr 1fr 32px;
+  align-items: center;
+  gap: 8px;
 }

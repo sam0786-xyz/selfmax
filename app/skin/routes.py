@@ -1,5 +1,7 @@
 """Skin API: products and their ingredients, morning and evening routines, ingredient conflicts, routine logs, and check-ins."""
 
+import base64
+import binascii
 import hashlib
 import uuid
 from datetime import UTC, date, datetime, timedelta
@@ -9,9 +11,11 @@ from pydantic import Field
 
 from app.platform import config, model
 from app.platform.auth import require_access
+from app.platform.images import InvalidImage
 from app.platform.schemas import Domain, Provenance, StrictModel
 from app.skin import conflicts as clashes
 from app.skin import ingredients as guide
+from app.skin import lookup
 from app.skin import observations as checkins
 from app.skin import routines as skin
 from app.skin.conflicts import CheckDraft, Conflict
@@ -83,6 +87,44 @@ def create_product(body: ProductIn, store: SkinStore = Depends(get_skin_store)) 
     product = Product(**_record(id=uuid.uuid4().hex, name=body.name.strip(), brand=brand, ingredients=body.ingredients))
     store.put_product(product)
     return product
+
+
+class LookupIn(StrictModel):
+    name: str = Field(min_length=2, max_length=80)
+    brand: str | None = Field(default=None, max_length=60)
+
+
+class PhotoIn(StrictModel):
+    image_base64: str = Field(min_length=1, max_length=lookup.MAX_PHOTO_BASE64)
+
+
+def _draft(run) -> lookup.LookupResult:
+    try:
+        return run()
+    except lookup.NotFound:
+        raise HTTPException(status_code=422, detail="Couldn't identify that product. Enter its key ingredients by hand.")
+    except InvalidImage:
+        raise HTTPException(status_code=422, detail="The photo could not be read.")
+    except model.ModelUnavailable as error:
+        if error.reason == "limit_reached":
+            raise HTTPException(status_code=429, detail="Today's Gemini limit is reached. Enter the ingredients by hand.")
+        raise HTTPException(status_code=503, detail="Gemini is unavailable right now. Enter the ingredients by hand.")
+
+
+@router.post("/products/lookup")
+def look_up_product(body: LookupIn) -> lookup.LookupResult:
+    """Key ingredients for a product, from Gemini with Google Search. A draft: nothing is stored."""
+    return _draft(lambda: lookup.look_up(body.name.strip(), (body.brand or "").strip() or None))
+
+
+@router.post("/products/photo")
+def read_product_photo(body: PhotoIn) -> lookup.LookupResult:
+    """Name, brand, and key ingredients read from a photo of the packaging. A draft: the photo is not stored."""
+    try:
+        image = base64.b64decode(body.image_base64, validate=True)
+    except binascii.Error:
+        raise HTTPException(status_code=422, detail="The photo could not be read.")
+    return _draft(lambda: lookup.read_photo(image))
 
 
 @router.patch("/products/{product_id}")

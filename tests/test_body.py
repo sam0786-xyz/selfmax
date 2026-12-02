@@ -46,6 +46,14 @@ class TestParseLog:
         with pytest.raises(ValueError, match="empty"):
             parse_log("\n  \n")
 
+    def test_cardio_lines(self):
+        (run,) = parse_log("Treadmill: 20 min, 3.5 km")
+        assert (run.minutes, run.distance_km, run.sets) == (20, 3.5, [])
+        assert format_log(parse_log("Bike: 15min")) == "Bike: 15 min"
+        for bad in ("Run: 3 km", "Run: 20 min, 40x10", "Run: 0 min"):
+            with pytest.raises(ValueError):
+                parse_log(bad)
+
     def test_format_log_round_trips(self):
         text = "Bench press: 60x8x3, 62.5x6\nPull-up: 0x10, 0x8, 0x10"
         assert format_log(parse_log(text)) == text
@@ -170,12 +178,57 @@ class TestRoutes:
     def test_splits_start_from_the_last_workout(self, client, store):
         log(client, "Pull-up: 0x10x3\nCurl: 12.5x10x3", body_parts=["biceps", "back"])
         splits = client.get("/v1/body/splits", headers=AUTH).json()
-        assert splits["Back + Biceps"] == {
-            "body_parts": ["back", "biceps"],
-            "last_performed_on": "2026-12-02",
-            "log": "Pull-up: 0x10x3\nCurl: 12.5x10x3",
+        back = splits["Back + Biceps"]
+        assert (back["body_parts"], back["last_performed_on"]) == (["back", "biceps"], "2026-12-02")
+        assert back["log"] == "Pull-up: 0x10x3\nCurl: 12.5x10x3"
+        assert [e["name"] for e in back["exercises"]] == ["Pull-up", "Curl"]
+        assert back["exercises"][1]["sets"][0] == {"weight_kg": 12.5, "reps": 10}
+        assert (splits["Chest + Triceps"]["log"], splits["Chest + Triceps"]["exercises"]) == ("", [])
+
+    def test_structured_sets_and_cardio(self, client, store):
+        body = {
+            "performed_on": "2026-12-02",
+            "body_parts": ["chest", "cardio"],
+            "exercises": [
+                {"name": " Barbell  bench press ", "sets": [{"weight_kg": 40, "reps": 10}, {"weight_kg": 45, "reps": 8}]},
+                {"name": "Treadmill (run)", "minutes": 20, "distance_km": 3},
+            ],
         }
-        assert splits["Chest + Triceps"]["log"] == ""
+        response = client.post("/v1/body/workouts", headers=AUTH, json=body)
+        assert response.status_code == 201
+        bench, run = response.json()["exercises"]
+        assert bench["name"] == "Barbell bench press" and len(bench["sets"]) == 2
+        assert (run["minutes"], run["distance_km"], run["sets"]) == (20, 3, [])
+        assert response.json()["body_parts"] == ["chest"]  # cardio alongside other parts is not its own split
+        assert client.get("/v1/body/splits", headers=AUTH).json()["Chest"]["log"] == (
+            "Barbell bench press: 40x10, 45x8\nTreadmill (run): 20 min, 3 km"
+        )
+        assert [p["name"] for p in client.get("/v1/body/workouts/progress", headers=AUTH).json()] == ["Barbell bench press"]
+
+    @pytest.mark.parametrize(
+        "exercise",
+        [
+            {"name": "Bench", "sets": []},  # neither sets nor minutes
+            {"name": "Run", "minutes": 20, "sets": [{"weight_kg": 0, "reps": 1}]},  # both
+            {"name": "Run", "distance_km": 3},  # distance without minutes
+            {"name": "Bench", "sets": [{"weight_kg": 40, "reps": 0}]},
+        ],
+    )
+    def test_invalid_structured_exercise_is_422(self, client, store, exercise):
+        body = {"performed_on": "2026-12-02", "body_parts": ["chest"], "exercises": [exercise]}
+        assert client.post("/v1/body/workouts", headers=AUTH, json=body).status_code == 422
+
+    def test_log_or_exercises_not_both(self, client, store):
+        body = {"performed_on": "2026-12-02", "body_parts": ["chest"], "log": "Bench: 40x10",
+                "exercises": [{"name": "Bench", "sets": [{"weight_kg": 40, "reps": 10}]}]}
+        assert client.post("/v1/body/workouts", headers=AUTH, json=body).status_code == 422
+
+    def test_exercise_catalogue(self, client, store):
+        catalogue = client.get("/v1/body/exercises", headers=AUTH).json()
+        names = [e["name"] for e in catalogue]
+        assert len(names) == len(set(names)) > 100
+        assert {e["body_part"] for e in catalogue} == {p.value for p in BodyPart}
+        assert {e["kind"] for e in catalogue if e["body_part"] == "cardio"} == {"cardio"}
 
     def test_delete(self, client, store):
         workout_id = log(client, "Squat: 100x5").json()["id"]

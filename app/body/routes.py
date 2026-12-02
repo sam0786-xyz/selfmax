@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from app.body import meals
+from app.body.exercises import CATALOGUE, CatalogueEntry
 from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto, Targets
 from app.body.store import DatedStore, TargetsStore, get_meal_store, get_store, get_targets_store
 from app.body.workouts import (
@@ -35,10 +36,13 @@ router = APIRouter(prefix="/v1/body", dependencies=[Depends(require_access)])
 
 @router.post("/workouts", status_code=201)
 def create_workout(body: WorkoutLog, store: DatedStore[Workout] = Depends(get_store)) -> Workout:
-    try:
-        exercises = parse_log(body.log)
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error))
+    if body.exercises is not None:
+        exercises = [e.model_copy(update={"name": " ".join(e.name.split())}) for e in body.exercises]
+    else:
+        try:
+            exercises = parse_log(body.log or "")
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error))
     workout = Workout(
         id=uuid.uuid4().hex,
         domain=Domain.BODY,
@@ -58,6 +62,12 @@ def create_workout(body: WorkoutLog, store: DatedStore[Workout] = Depends(get_st
 @router.get("/workouts")
 def list_workouts(limit: int = Query(default=50, ge=1, le=200), store: DatedStore[Workout] = Depends(get_store)) -> list[Workout]:
     return store.recent(limit)
+
+
+@router.get("/exercises")
+def list_exercises() -> list[CatalogueEntry]:
+    """Exercises found in a typical gym, to pick from."""
+    return CATALOGUE
 
 
 @router.get("/workouts/progress")
