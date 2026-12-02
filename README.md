@@ -9,9 +9,9 @@ The full plan, architecture, privacy rules, and roadmap are in [docs/ARCHITECTUR
 ```text
 app/
   main.py     # FastAPI app: request IDs, error format, routers, serves the dashboard
-  platform/   # shared schemas, config, access-token auth; later recommendations, call_model()
+  platform/   # shared schemas, config, access-token auth, Firestore client, call_model(); later recommendations
   finance/    # client for the Personal CFO's summary endpoint
-  body/       # workouts: body-part splits, plain-text log, history, progression (Firestore `body_*` collections)
+  body/       # workouts (splits, log, progression) and meals (Gemini estimate, you confirm, daily totals)
   skin/
   growth/
 dashboard/    # Next.js static export, built into dashboard/out
@@ -44,3 +44,5 @@ Open http://localhost:8000 and sign in with the token. Finance shows as unavaila
 | `SELFMAX_ACCESS_TOKEN` | Private access token for the dashboard and Shortcuts. Without it, every private endpoint returns `503`. |
 | `CFO_BASE_URL` | Personal CFO base URL |
 | `CFO_AUDIENCE` | ID-token audience; must equal the CFO's `SELFMAX_AUDIENCE` |
+| `GEMINI_API_KEY` | Paid-tier Gemini key for meal estimates, used only through `call_model()`. Without it, estimates are unavailable and meals are entered by hand. |
+| `GEMINI_MODEL` | Optional; defaults to `gemini-4-hydrogen` |

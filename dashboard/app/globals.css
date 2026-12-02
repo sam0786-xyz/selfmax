@@ -204,3 +204,44 @@ details summary {
   padding: 0.5rem 0;
   font-weight: 600;
 }
+
+.stats.four {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.5rem;
+}
+
+.stats.four .value {
+  font-size: 1.1rem;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.row.even {
+  grid-template-columns: 1fr 1fr;
+}
+
+.numbers {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.4rem;
+}
+
+.numbers label {
+  display: flex;
+  flex-direction: column;
+}
+
+button.link.quiet {
+  align-self: flex-start;
+  color: var(--accent);
+}
+
+.item button.link {
+  align-self: flex-end;
+}

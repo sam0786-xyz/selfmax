@@ -12,3 +12,7 @@ ACCESS_TOKEN = os.environ.get("SELFMAX_ACCESS_TOKEN")
 # (must equal the CFO's SELFMAX_AUDIENCE).
 CFO_BASE_URL = os.environ.get("CFO_BASE_URL")
 CFO_AUDIENCE = os.environ.get("CFO_AUDIENCE")
+
+# Paid-tier Gemini API key, used only through call_model().
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")

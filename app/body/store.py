@@ -1,39 +1,45 @@
-"""Firestore storage for workouts. The Body module owns the `body_*` collections;
-no other module reads or writes them."""
+"""Firestore storage for Body records. The Body module owns the `body_*`
+collections; no other module reads or writes them."""
 
-from google.cloud import firestore
+from google.cloud import firestore as fs
 
+from app.body.meals import Meal
 from app.body.workouts import Workout
+from app.platform import firestore
+from app.platform.schemas import Record
 
 WORKOUTS = "body_workouts"
-
-_client: firestore.Client | None = None
-
-
-def _workouts() -> firestore.CollectionReference:
-    global _client
-    if _client is None:
-        _client = firestore.Client()  # project and credentials from the Cloud Run environment
-    return _client.collection(WORKOUTS)
+MEALS = "body_meals"
 
 
-class WorkoutStore:
-    def add(self, workout: Workout) -> None:
-        _workouts().document(workout.id).set(workout.model_dump(mode="json"))
+class DatedStore[R: Record]:
+    """Records with a date field, listed newest first (ties by creation time)."""
 
-    def recent(self, limit: int) -> list[Workout]:
-        """Newest first by date (ties by creation time)."""
-        query = _workouts().order_by("performed_on", direction=firestore.Query.DESCENDING).limit(limit)
-        workouts = [Workout.model_validate(doc.to_dict()) for doc in query.stream()]
-        return sorted(workouts, key=lambda w: (w.performed_on, w.created_at), reverse=True)
+    def __init__(self, collection: str, record_type: type[R], date_field: str):
+        self.collection, self.record_type, self.date_field = collection, record_type, date_field
 
-    def delete(self, workout_id: str) -> bool:
-        document = _workouts().document(workout_id)
+    def _ref(self) -> fs.CollectionReference:
+        return firestore.client().collection(self.collection)
+
+    def add(self, record: R) -> None:
+        self._ref().document(record.id).set(record.model_dump(mode="json"))
+
+    def recent(self, limit: int) -> list[R]:
+        query = self._ref().order_by(self.date_field, direction=fs.Query.DESCENDING).limit(limit)
+        records = [self.record_type.model_validate(doc.to_dict()) for doc in query.stream()]
+        return sorted(records, key=lambda r: (getattr(r, self.date_field), r.created_at), reverse=True)
+
+    def delete(self, record_id: str) -> bool:
+        document = self._ref().document(record_id)
         if not document.get().exists:
             return False
         document.delete()
         return True
 
 
-def get_store() -> WorkoutStore:
-    return WorkoutStore()
+def get_store() -> DatedStore[Workout]:
+    return DatedStore(WORKOUTS, Workout, "performed_on")
+
+
+def get_meal_store() -> DatedStore[Meal]:
+    return DatedStore(MEALS, Meal, "eaten_on")

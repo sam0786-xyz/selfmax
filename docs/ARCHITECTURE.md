@@ -459,7 +459,7 @@ Classification must be enforced by application policy, not left to an LLM to dec
 | Processor | Allowed data | Conditions |
 |---|---|---|
 | Google Cloud (Cloud Run, Firestore, Cloud Scheduler) | A, B, C | Hosting and storage for SELFMAX and the CFO, in separate projects |
-| Gemini API, paid tier | A; B (meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
+| Gemini API, paid tier | A; B (meal descriptions for nutrition estimates, see [SELFMAX model calls](#selfmax-model-calls); meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
 
 Storage and model processing are separate decisions: Google Cloud storing a record does not permit sending it to Gemini. Body and skin photographs are not sent to any model in the initial scope. A photo that is analysed but not stored has still left the device, so the provider's retention terms apply to it.
 
@@ -527,6 +527,23 @@ In the initial scope the model gateway is a single function, not a separate serv
 - Record the model name and version with any stored result.
 
 Turn it into a separate component only if several providers or services actually need it.
+
+#### SELFMAX model calls
+
+Every task is registered in `app/platform/model.py` with its data class and output-token cap. `gemini-4-hydrogen` is used with low thinking.
+
+| Task | Data class | What Gemini receives | Output tokens (incl. thinking) |
+|---|---|---|---|
+| `body.meal_estimate` | B | The meal description the user typed or dictated, nothing else | 1,024 |
+
+Limits are counted per UTC day and month in the `platform_model_usage` Firestore collection. A call is refused if the limit would be crossed at its worst case (one token per input character, every output token used):
+
+| Limit | Calls | Cost |
+|---|---|---|
+| Daily | 40 | $0.10 |
+| Monthly | 600 | $2.00 (about ₹170) |
+
+Measured on 2026-12-02: a meal estimate is about 690 input and 375–500 output tokens, about $0.004–0.005, so 4 meals a day costs about ₹45 a month. A refused or failed estimate falls back to entering the meal by hand.
 
 ### Model selection principles
 

@@ -17,3 +17,21 @@ def client(monkeypatch):
 
     with TestClient(app, base_url="https://testserver", raise_server_exceptions=False) as test_client:
         yield test_client
+
+
+class MemoryStore:
+    """In-memory stand-in for app.body.store.DatedStore."""
+
+    def __init__(self, date_field="performed_on"):
+        self.date_field = date_field
+        self.records = {}
+
+    def add(self, record):
+        self.records[record.id] = record
+
+    def recent(self, limit):
+        ordered = sorted(self.records.values(), key=lambda r: (getattr(r, self.date_field), r.created_at), reverse=True)
+        return ordered[:limit]
+
+    def delete(self, record_id):
+        return self.records.pop(record_id, None) is not None
