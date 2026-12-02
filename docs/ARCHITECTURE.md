@@ -1,0 +1,866 @@
+# SELFMAX
+
+**A private, personal intelligence platform for improving financial, physical, personal, and professional outcomes.**
+
+SELFMAX brings together four domain agents behind one unified dashboard and mobile-friendly capture experience. Finance is the existing, separately deployed Personal CFO; Body, Skin, and Growth are separate modules inside one SELFMAX application.
+
+The goal is not to build another chatbot. The goal is to maintain reliable personal records, analyse them over time, surface useful recommendations, and let the user decide which actions to take.
+
+> **Product principle:** SELFMAX should improve everyday decisions while demanding as little attention and maintenance as possible.
+
+## Table of contents
+
+- [Vision and goals](#vision-and-goals)
+- [Product principles](#product-principles)
+- [System overview](#system-overview)
+- [Independent agents](#independent-agents)
+- [Repository strategy](#repository-strategy)
+- [Architecture](#architecture)
+- [Data ownership](#data-ownership)
+- [Privacy and security](#privacy-and-security)
+- [AI and model strategy](#ai-and-model-strategy)
+- [Recommendations and actions](#recommendations-and-actions)
+- [User experience](#user-experience)
+- [Technology direction](#technology-direction)
+- [Hosting and cost](#hosting-and-cost)
+- [Delivery roadmap](#delivery-roadmap)
+- [Success criteria](#success-criteria)
+- [Out of scope initially](#out-of-scope-initially)
+- [Engineering principles](#engineering-principles)
+- [Open decisions](#open-decisions)
+- [Definition of done](#definition-of-done)
+
+## Vision and goals
+
+SELFMAX is a personal system that turns everyday information into useful, evidence-based insights and actions across four domains:
+
+1. **Finance:** understand money, manage budgets, research investments, and improve financial decisions.
+2. **Body:** track nutrition, workouts, recovery, and physical progress.
+3. **Skin:** track skincare routines, products, observations, and changes over time.
+4. **Growth:** manage learning, career development, projects, productivity, and personal goals.
+
+The four agents are separate domain components: Finance is a separate service, and Body, Skin, and Growth are modules in one shared application. SELFMAX is the shared platform that provides identity, navigation, permissions, integrations, recommendations, and a unified experience.
+
+### Primary objectives
+
+- Make personal data capture quick and low-friction.
+- Keep reliable, structured historical records.
+- Generate recommendations grounded in actual records and trustworthy sources.
+- Keep sensitive information private and under the user's control.
+- Allow each agent to evolve independently behind clear module boundaries.
+- Avoid unnecessary infrastructure and ongoing maintenance.
+- Keep total running cost (hosting, storage, and model APIs) under ₹500/month.
+- Make SELFMAX useful in everyday life, not merely technically impressive.
+
+### Non-goals
+
+SELFMAX is not intended to be:
+- An autonomous system that makes consequential decisions without approval.
+- A replacement for doctors, dermatologists, financial advisers, or other qualified professionals.
+- A general chatbot with unrestricted access to all personal information.
+- A platform that requires constant manual data entry.
+- A distributed microservices system built for hypothetical scale.
+
+## Product principles
+
+### 1. Personal usefulness before technical sophistication
+
+Every feature should solve a real recurring problem. Do not add an agent, model, integration, database, or service simply because it is available.
+
+### 2. Data is the foundation; models are replaceable
+
+Personal records, calculations, and domain rules must not depend on an LLM being correct. LLMs assist with interpretation and recommendations; validated application logic remains authoritative.
+
+### 3. Independent agents, unified experience
+
+Each domain agent owns its logic, API routes, tests, and domain data. Body, Skin, and Growth are modules in one SELFMAX application; Finance remains the separately deployed Personal CFO. The user interacts through one SELFMAX dashboard and a lightweight mobile capture experience.
+
+### 4. Privacy by default
+
+Sensitive information stays within its designated private store and the approved processors listed under [Privacy and security](#privacy-and-security), unless the user explicitly authorises a specific transfer. Photographs stay on the user's devices in the initial scope.
+
+### 5. Human approval for consequential actions
+
+Agents may propose actions. The platform validates permissions and obtains approval before executing consequential operations.
+
+### 6. Low-friction daily use
+
+Routine capture should take seconds. The system should process records asynchronously where appropriate and avoid notification fatigue.
+
+### 7. Build incrementally
+
+Start with a working vertical slice. Add complexity only when actual usage demonstrates the need.
+
+### 8. Low running cost
+
+Prefer managed services that scale to zero and stay within free tiers. The total budget is ₹500/month; anything that would exceed it needs a written justification first.
+
+## System overview
+
+```mermaid
+flowchart TD
+    USER["User"] --> IOS["iPhone: Shortcuts"]
+    USER --> WEB["SELFMAX Web Dashboard"]
+    IOS --> AUTH
+    WEB --> AUTH
+    subgraph APP["SELFMAX app: one Cloud Run service"]
+        AUTH["Authentication"] --> POLICY["Privacy policy checks"]
+        POLICY --> ROUTER["Agent router"]
+        ROUTER --> BODY["Body module"]
+        ROUTER --> SKIN["Skin module"]
+        ROUTER --> GROW["Growth module"]
+        ROUTER --> FIN["Finance adapter"]
+        BODY --> REC["Recommendations"]
+        SKIN --> REC
+        GROW --> REC
+        FIN --> REC
+        BODY --> MODEL["call_model()"]
+        SKIN --> MODEL
+        GROW --> MODEL
+    end
+    FIN --> CFO["Existing Personal CFO: separate Cloud Run service"]
+    CFO --> CFO_DB[("CFO Firestore")]
+    BODY --> FS[("SELFMAX Firestore: collections per domain")]
+    SKIN --> FS
+    GROW --> FS
+    MODEL --> GEMINI["Gemini API, paid tier"]
+    PHOTOS["Apple Photos: private album"] -.->|"date and notes only"| BODY
+    PHOTOS -.->|"date and notes only"| SKIN
+```
+
+### Main components
+
+| Component | Responsibility |
+|---|---|
+| SELFMAX Dashboard | Unified overview, agent pages, history, recommendations, and settings; static files served by the SELFMAX app |
+| SELFMAX app | One FastAPI service on Cloud Run: authentication, routing, aggregation, permissions, and the Body, Skin, and Growth modules |
+| Domain modules | Body, Skin, Growth: domain logic, records, analysis, and recommendations; each a separate Python package |
+| Finance adapter | Authenticated integration with the separately deployed Personal CFO |
+| `call_model()` | The single entry point for model calls: provider allowlist by data class, output validation, cost logging |
+| Recommendation framework | Shared recommendation format, decisions, execution, and audit |
+| Shared contracts | Versioned schemas (Pydantic models) for module interfaces and the CFO integration |
+
+SELFMAX is a **modular monolith**: one application and one deployment, with Body, Skin, and Growth as separate packages. Their boundaries are enforced in code: separate packages, separate Firestore collections, and an automated import rule that stops one module from reaching into another's internals. The Personal CFO stays a separate service because it already exists and works. A module moves into its own service only if real use shows it needs a separate release cycle or runtime.
+
+Body, Skin, and Growth are therefore **domain modules, not independently deployed agents**. Their code, routes, collections, and tests are separate, but they share one process. Import rules give code isolation, not runtime isolation: a crash or memory problem in the shared process affects all three.
+
+## Independent agents
+
+### 1. Finance Agent
+
+**Repository:** existing `personal-cfo` project  
+**Ownership:** existing Personal CFO remains the source of truth for financial records.
+
+The Finance Agent should remain independently maintainable. SELFMAX must integrate with its API rather than absorb or rewrite its internal architecture.
+
+#### Existing responsibilities
+
+- Income and expense tracking.
+- Transaction ingestion and classification.
+- Wallet and balance state.
+- Budget and spending summaries.
+- Existing financial workflows.
+
+#### Potential additions
+
+- Savings and emergency-fund planning.
+- Investment education and research.
+- Company fundamentals and financial-statement analysis.
+- Valuation comparisons and risk summaries.
+- Investment watchlists and portfolio monitoring.
+
+Investment research must distinguish verified financial data from model-generated interpretation. Recommendations must include sources and data timestamps. Do not implement automated buy/sell execution in the initial scope. Personalised investment advice and any future service offered to others require an appropriate regulatory review.
+
+#### Integration rule
+
+- Preserve the existing CFO database and business logic.
+- Use a dedicated, authenticated service-to-service API.
+- Expose only the finance summaries and capabilities required by SELFMAX.
+- Do not give other agents direct access to CFO Firestore.
+- Do not migrate CFO data without a separately reviewed migration plan.
+
+#### Existing cloud processing
+
+The CFO already sends Class C financial data to Gemini (`gemini-2.5-flash` by default) in three places (audited 2026-12-02):
+
+| Call | What Gemini receives |
+|---|---|
+| Bank email extraction (`parse_bank_email`) | The full bank alert email body, after the OTP firewall redacts OTP-like codes and standalone 6-digit numbers |
+| Fallback classification (`classify_structured_transaction`) | Structured fields only: direction, channel, amount, merchant, raw and normalised payee, UPI VPA and handle |
+| Spending check (`/cfo-check`) | The user's spoken request, current balance, names and amounts of people who owe money, and points/credit balances |
+
+Removing OTPs does not anonymise this data: merchant, amount, date, UPI IDs, and payment patterns remain sensitive and identifying, and the spending check includes other people's names. This is a documented exception to the Class C policy (see [Approved processors](#approved-processors)), allowed only on the paid Gemini API tier and only for these inputs. Sending any new field requires updating this table first.
+
+### 2. Body Agent
+
+**Location:** `body` module in the `selfmax` repository
+
+A personal training and nutrition tracking system.
+
+#### Capabilities
+
+- Meal logging, including photograph-assisted capture (the photo is sent for recognition and not stored).
+- Food items, portions, calories, and macronutrients.
+- Workout plans and workout history.
+- Exercises, sets, repetitions, loads, and progression.
+- Recovery and activity trends.
+- Weight and body measurements.
+- Dated physique progress photographs, kept in a private Apple Photos album; SELFMAX stores only the date and notes.
+- Apple Health and Apple Watch integration, subject to user-granted permissions.
+
+#### Recommendation capabilities
+
+- Suggest training plans based on actual history and available days.
+- Suggest progressive-overload adjustments using recorded performance.
+- Identify nutrition trends and possible gaps.
+- Summarise recovery and consistency.
+- Explain the evidence behind each proposed adjustment.
+
+A photograph cannot reliably establish exact food weight, ingredients, or cooking oil. Uncertain portions must be confirmed or recorded as estimates. Nutrition calculations should use structured food data and deterministic code where possible.
+
+The agent must not diagnose medical conditions or independently determine medical fitness for exercise. Health-related warnings should be conservative and should direct the user to qualified care where appropriate.
+
+### 3. Skin Agent
+
+**Location:** `skin` module in the `selfmax` repository
+
+A private skincare history and routine assistant.
+
+#### Capabilities
+
+- Dated skin observations; photographs stay in a private Apple Photos album and SELFMAX stores only the date and notes.
+- Morning and evening routine tracking.
+- Product and ingredient catalogue.
+- Product usage history.
+- Reaction and irritation tracking.
+- Progress comparisons over time, based on recorded observations (automatic image comparison is deferred).
+- Routine consistency and product reminders.
+
+#### Recommendation capabilities
+
+- Suggest routine adjustments based on recorded observations.
+- Identify possible product conflicts for review.
+- Highlight repeated irritation patterns.
+- Explain ingredient information and evidence limitations.
+
+Image analysis must be treated as an observation, not a medical diagnosis. Persistent, severe, or concerning symptoms should be referred to a dermatologist. Skin photographs are sensitive personal data: in the initial scope they are not uploaded to SELFMAX or sent to any model.
+
+### 4. Growth Agent
+
+**Location:** `growth` module in the `selfmax` repository
+
+A focused personal development and career execution system.
+
+#### Capabilities
+
+- Learning sessions and skill tracking.
+- Career goals and job preparation.
+- Project planning and milestones.
+- Work logs and productivity summaries.
+- Professional networking and events.
+- Personal goals and weekly reviews.
+- Earnings and side-project tracking where useful.
+
+#### Recommendation capabilities
+
+- Identify the next useful task for an active goal.
+- Suggest realistic weekly priorities.
+- Highlight stalled projects and incomplete milestones.
+- Recommend learning topics based on career objectives.
+- Track whether planned work was completed.
+
+Growth must not become an unrestricted catch-all chatbot. Its recommendations should connect to explicit goals, projects, or measurable outcomes.
+
+## Repository strategy
+
+There are two repositories:
+
+| Repository | Responsibility |
+|---|---|
+| `personal-cfo` | Existing independent Finance Agent (unchanged) |
+| `selfmax` | SELFMAX app: dashboard, platform layer, and the Body, Skin, and Growth modules |
+
+Suggested layout:
+
+```text
+selfmax/
+  app/
+    platform/    # auth, routing, policy checks, recommendations, call_model(), shared schemas
+    finance/     # adapter for the Personal CFO API
+    body/
+    skin/
+    growth/
+  dashboard/     # static frontend served by the app
+  tests/
+```
+
+Shared schemas live in one place and are versioned. Do not copy slightly different versions of the same schema into each module or into the CFO.
+
+### Module independence requirements
+
+Each domain module should have:
+
+- Its own architecture notes.
+- Its own domain logic and API routes under its own prefix.
+- Its own tests and evaluation cases.
+- Its own Firestore collections, which no other module reads or writes.
+- A documented public interface; other modules call only that interface, never its internals.
+
+Enforce these boundaries automatically (for example, with import-linter in CI) rather than by convention. Firestore security rules do not apply to the backend's own service account, so collection boundaries are enforced only by code; add tests that check no module reads or writes another module's collections. A module moves into its own service only if real use demonstrates the need.
+
+## Architecture
+
+### Platform responsibilities
+
+The platform should provide:
+
+1. User-facing API gateway / Backend for Frontend (BFF).
+2. Authentication integration and user identity.
+3. Agent routing.
+4. Privacy and data-access policy enforcement.
+5. Recommendation aggregation.
+6. Action approval and execution coordination.
+7. `call_model()`: the single entry point for model calls.
+8. Cross-agent summaries with explicit permissions.
+9. Platform-level audit and operational metadata.
+
+The platform should not become the owner of all domain records. Each agent owns its own domain data.
+
+### Agent communication
+
+Modules inside the SELFMAX app call each other only through their public Python interfaces. The Personal CFO is called over authenticated HTTP. Introduce asynchronous events or a queue only when background workloads, retries, or reliable delivery justify them.
+
+Agents must not read each other's collections or databases directly.
+
+### Suggested common agent interface
+
+These are proposed conventions for each module's routes (prefixed by the module, for example `/v1/body/summary`) and for the CFO adapter. They are not a requirement that every agent implement every endpoint immediately:
+
+```http
+GET  /v1/agent/manifest
+GET  /v1/agent/health
+GET  /v1/agent/summary
+POST /v1/agent/chat
+GET  /v1/recommendations
+POST /v1/recommendations/{recommendation_id}/decision
+```
+
+Domain-specific APIs remain independent:
+
+```text
+Finance:
+  /v1/finance/transactions
+  /v1/finance/budgets
+  /v1/finance/investment-research
+
+Body:
+  /v1/body/meals
+  /v1/body/workouts
+  /v1/body/progress
+
+Skin:
+  /v1/skin/observations
+  /v1/skin/routines
+  /v1/skin/products
+
+Growth:
+  /v1/growth/goals
+  /v1/growth/projects
+  /v1/growth/learning-sessions
+```
+
+Use OpenAPI to document HTTP interfaces. Validate requests and responses with explicit schemas. Version breaking API changes and maintain compatibility tests.
+
+### Failure isolation
+
+The dashboard must remain usable if one agent is unavailable. Show the unavailable agent's status and preserve the other agents' results. Do not make the whole platform depend on every agent responding successfully.
+
+Inside the SELFMAX app, catch errors per module so a failing module returns an error for its own section only. This does not protect against a crash of the whole process.
+
+## Data ownership
+
+Use domain ownership rather than one giant shared database.
+
+| Domain | Source of truth |
+|---|---|
+| Finance | Existing CFO Firestore and its existing application |
+| Body | `body` collections in the SELFMAX Firestore database |
+| Skin | `skin` collections in the SELFMAX Firestore database |
+| Growth | `growth` collections in the SELFMAX Firestore database |
+| Platform | `platform` collections: identity references, permissions, recommendations, action metadata, and integration metadata |
+| Photographs | Private Apple Photos album on the user's devices; not uploaded in the initial scope |
+
+New domains use **Firestore**, the same technology as the CFO, in a separate Google Cloud project from the CFO's. That leaves one database technology to learn, secure, and back up, and it stays within the free tier at personal scale. Historical analytics at this scale can be done in application code; revisit the database choice only if queries become a real limitation.
+
+Every record stores its domain, owner, schema version, and provenance (user-entered, device-sourced, model-estimated, or externally sourced), so document shapes can be migrated safely.
+
+Images and other binary files are not stored in the initial scope. If storing them becomes necessary, use private Cloud Storage with short-lived signed URLs, keep only references and metadata in Firestore, and never store binaries in Firestore documents.
+
+The platform may maintain limited read models or cached summaries for the dashboard, but these must not silently become competing sources of truth.
+
+### Cross-agent context
+
+Agents may request narrowly scoped summaries from other agents when there is a clear user benefit and permission exists.
+
+For example:
+
+```json
+{
+  "capability": "growth.weekly_summary",
+  "period": "last_7_days",
+  "fields": ["learning_hours", "completed_milestones"]
+}
+```
+
+Do not expose an entire domain database when a small summary is sufficient. Cross-agent access must be explicit, authorised, and auditable.
+
+## Privacy and security
+
+Privacy is a core architectural requirement, not a later feature.
+
+### Data classification
+
+| Class | Examples | Default handling |
+|---|---|---|
+| A: Low sensitivity | Public technical topics, generic learning questions | Approved cloud processing may be allowed |
+| B: Personal | Work schedule, habits, meal logs, meal photographs, weight trends | Private storage; send only the fields a task needs to an approved model |
+| C: Highly sensitive | Financial transactions, health records, skin/body photographs, identifying documents | Stored only in the domain's private collections; sent only to processors the table below allows; photographs not uploaded in the initial scope |
+
+Classification must be enforced by application policy, not left to an LLM to decide.
+
+### Approved processors
+
+| Processor | Allowed data | Conditions |
+|---|---|---|
+| Google Cloud (Cloud Run, Firestore, Cloud Scheduler) | A, B, C | Hosting and storage for SELFMAX and the CFO, in separate projects |
+| Gemini API, paid tier | A; B (meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
+
+Storage and model processing are separate decisions: Google Cloud storing a record does not permit sending it to Gemini. Body and skin photographs are not sent to any model in the initial scope. A photo that is analysed but not stored has still left the device, so the provider's retention terms apply to it.
+
+Adding a processor or widening what it may receive requires updating this table first.
+
+### Privacy requirements
+
+- Never embed provider API keys in Shortcuts, browser code, or mobile applications.
+- Keep secrets in server-side secret management or protected environment configuration.
+- Use authenticated user requests and scoped service-to-service credentials.
+- Enforce authorisation at every endpoint and for every object.
+- Deny all direct client access in Firestore security rules; only the app's service account may read or write.
+- Use TLS for network traffic.
+- Rely on Google-managed encryption at rest, and encrypt any exports or local backups.
+- Consider application-level encryption for particularly sensitive fields.
+- Keep raw request bodies, prompts, image bytes, model responses, tokens, and financial data out of logs, error traces, and monitoring tools. Log request IDs and error metadata instead.
+- If images are ever stored, use private storage and short-lived signed URLs.
+- Strip unnecessary EXIF metadata, especially location metadata, from uploaded photographs.
+- Maintain data export and deletion workflows.
+- Back up Firestore data regularly to a location outside the primary project (for example, a script that downloads it to an encrypted local drive) and test restoration.
+- Maintain an audit trail for access to sensitive records and execution of actions.
+- Treat uploaded documents, images, and model outputs as untrusted input.
+- Restrict agent tools to narrowly scoped operations.
+- Never send data to a model that is not approved for its class; there is no automatic fallback to another provider.
+
+### Cloud model policy
+
+A provider's no-training policy does not automatically mean zero retention or zero risk. Before enabling a provider, document:
+
+- Whether inputs and outputs are used for training.
+- Abuse-monitoring and application-state retention.
+- Available zero-retention or reduced-retention controls.
+- Regional processing and contractual terms.
+- Which models and API features are eligible for those controls.
+
+Do not send personal or sensitive information to any free-tier inference service: free tiers may use inputs to improve the provider's products.
+
+### Private cloud does not mean risk-free
+
+The data lives on Google Cloud. It can still be exposed through a leaked access token, a stolen phone or laptop with an active session, misconfigured security rules, weak Google account security, or malicious dependencies. Protect the Google account with strong two-factor authentication, keep Shortcut tokens rotatable, review security rules, and keep tested backups.
+
+## AI and model strategy
+
+SELFMAX must be model-provider independent.
+
+Agents should request capabilities, not hard-code themselves to one provider or model family.
+
+The code stays provider-independent, but the initial deployment uses one provider:
+
+- **Initial:** Gemini Flash-class models on the paid Gemini API tier, the same provider the CFO already uses.
+- **Later, only if justified:** Apple on-device Foundation Models, local open-weight models, or other hosted providers.
+
+Model availability, names, pricing, and provider retention policies change. Verify current documentation before selecting or changing a model.
+
+### `call_model()` responsibilities
+
+In the initial scope the model gateway is a single function, not a separate service. It should:
+
+- Take a task name and the data class of its input.
+- Refuse the call if the provider is not approved for that data class.
+- Validate structured output against a schema.
+- Apply timeouts, a small retry limit, and a maximum output-token limit on every call.
+- Enforce daily and monthly limits on calls and estimated cost, and refuse further calls once a limit is reached.
+- Log token usage and estimated cost, never prompts or outputs.
+- Record the model name and version with any stored result.
+
+Turn it into a separate component only if several providers or services actually need it.
+
+### Model selection principles
+
+- Use deterministic code for financial arithmetic, nutrition totals, workout metrics, and other calculations where possible.
+- Use LLMs for interpretation, extraction, summarisation, and proposing recommendations.
+- Use vision models for image interpretation, but require confirmation for uncertain portions or observations.
+- Store provenance for important facts: source, timestamp, model/version if applicable, and whether the value was user-confirmed or estimated.
+- Do not treat a model's self-reported confidence as calibrated probability.
+- Provide an abstain/ask-user path when evidence is insufficient.
+- Evaluate models on SELFMAX-specific test cases rather than choosing solely from public benchmark rankings.
+- Never send Class C data to a model unless the [approved processors](#approved-processors) table allows it.
+
+### Local inference (deferred)
+
+Local models (MLX, Ollama, or llama.cpp on the MacBook Air M4) are out of the initial scope: the laptop is not always on, so it cannot serve phone capture. Revisit them if a task involves data that must not go to any cloud model, or if model costs approach the budget.
+
+The iPhone can later use native Apple frameworks for supported on-device tasks. Shortcuts alone should not be assumed to expose every native model or HealthKit capability; a Swift companion application may be needed.
+
+## Recommendations and actions
+
+Recommendations are first-class, structured records, not just chat text with a button.
+
+### Shared recommendation fields
+
+A recommendation should contain, at minimum:
+
+```json
+{
+  "id": "recommendation-id",
+  "agent": "body",
+  "title": "Review training progression",
+  "summary": "A concise explanation of the proposed adjustment.",
+  "rationale": "Evidence and records supporting the recommendation.",
+  "evidence": [],
+  "created_at": "ISO-8601 timestamp",
+  "expires_at": null,
+  "priority": "normal",
+  "status": "pending",
+  "proposed_action": {
+    "type": "review",
+    "payload": {}
+  },
+  "requires_approval": true
+}
+```
+
+The example is illustrative. The authoritative, validated schemas are in [`app/platform/schemas.py`](../app/platform/schemas.py).
+
+### Recommendation lifecycle
+
+```mermaid
+flowchart TD
+    A["Agent proposes recommendation"] --> B["Validate schema and permissions"]
+    B --> C["Store recommendation"]
+    C --> D["Display in dashboard"]
+    D --> E{"User decision"}
+    E -->|"Approve"| F["Authorisation check"]
+    E -->|"Edit"| G["Revise proposal"]
+    E -->|"Dismiss"| H["Mark dismissed"]
+    E -->|"Snooze"| I["Schedule review"]
+    G --> D
+    F --> J{"Action permitted?"}
+    J -->|"Yes"| K["Execute through authorised tool"]
+    J -->|"No"| L["Request additional approval"]
+    L --> K
+    K --> M["Record result and audit"]
+```
+
+### Initial action types
+
+What a recommendation proposes:
+
+- `review`: open a recommendation or report.
+- `accept`: add an approved plan or goal.
+- `schedule`: create a scheduled activity.
+- `track`: begin tracking an item or observation.
+- `watchlist`: add an investment research item.
+
+### User decisions
+
+How the user responds to a recommendation:
+
+- `approve`: allow the proposed action to run.
+- `edit`: modify the proposal before approving it.
+- `dismiss`: reject the recommendation.
+- `snooze`: revisit it later, at a given time.
+
+The action executor must validate the user, agent, action type, resource ownership, and permissions. Consequential actions require explicit user approval. An LLM must never be able to bypass these checks.
+
+### Recommendation quality
+
+Track whether recommendations are viewed, accepted, edited, dismissed, snoozed, completed, and rated useful. Use this feedback to reduce repetitive or low-value recommendations.
+
+Do not optimise for recommendation volume.
+
+## User experience
+
+### Initial interfaces
+
+1. **Web dashboard:** primary unified overview and history.
+2. **Dedicated agent pages:** focused views for Finance, Body, Skin, and Growth.
+3. **iPhone Shortcuts:** quick capture and common requests.
+4. **Future native iOS companion:** consider when HealthKit, on-device inference, or richer capture requires native capabilities.
+
+### Dashboard priorities
+
+The home screen should answer:
+
+1. What is happening?
+2. What deserves attention?
+3. What should I do next?
+
+It should include:
+
+- A concise overview from available agents.
+- Recent activity and trends.
+- A prioritised recommendation list.
+- Pending approvals and actions.
+- Quick capture entry points.
+- Agent availability and data freshness.
+
+The dashboard should degrade gracefully if an agent is offline. It should not block all content while waiting for every agent.
+
+### Daily interaction target
+
+Routine capture should take seconds. Normal daily review should take less than ten minutes. Notifications should be limited, configurable, and respect quiet hours.
+
+## Technology direction
+
+These are preferred directions, not a requirement to introduce every technology immediately.
+
+| Area | Direction |
+|---|---|
+| Dashboard | TypeScript static frontend (for example, a Next.js static export) served by the SELFMAX app |
+| Platform and domain modules | Python + FastAPI, one Cloud Run service |
+| Finance | Preserve existing Personal CFO stack |
+| New domain database | Firestore, in a separate Google Cloud project from the CFO |
+| Finance database | Preserve existing Firestore |
+| Data migrations | Versioned scripts for changes to Firestore document shapes |
+| API contracts | Pydantic schemas; OpenAPI generated by FastAPI |
+| Model calls | Paid Gemini API through `call_model()` |
+| Local inference | Deferred |
+| Photographs | Private Apple Photos album; not uploaded |
+| Deployment | Docker image on Cloud Run; minimum instances 0, maximum 1–2 |
+| Background work | Cloud Scheduler calling authenticated app endpoints |
+| Monitoring | Health checks, structured privacy-safe logs, and a GCP budget alert |
+
+### Avoid premature infrastructure
+
+Do not introduce Kubernetes, Kafka, multiple brokers, a vector database, a second database technology, Cloud SQL, object storage, a load balancer, an always-on VM, or a complex multi-agent framework without a demonstrated need.
+
+Start with straightforward HTTP APIs and a modular platform. Add background queues, semantic search, or more sophisticated orchestration only when actual workflows require them.
+
+## Hosting and cost
+
+**Budget:** the total running cost of SELFMAX and the Personal CFO together is targeted at under **₹500/month**. This figure is unverified until Gemini usage is estimated in Stage 0 and measured in use.
+
+### Setup
+
+- **Two Google Cloud projects on one billing account:** the existing CFO project and a new SELFMAX project. Separate projects keep data and credentials apart.
+- **Cloud Run:** minimum instances 0, so the service scales to zero when idle; maximum instances 1–2, so heavy traffic or a bug cannot run up a large bill. A short cold start on the first request is acceptable.
+- **Firestore:** personal-scale usage is expected to stay within the free daily quota.
+- **Cloud Scheduler:** weekly summaries and other recurring jobs.
+- **Gemini API, paid tier:** expected to be the main cost.
+- **Phone access:** Shortcuts call the HTTPS endpoint with a private access token, as the CFO already does. No VPN, VM, or always-on machine.
+- **Photographs:** stay on the user's devices, so there is no storage cost.
+
+### Cost controls
+
+GCP budget alerts only notify; they do not stop spending, and capping Cloud Run instances does not cap model costs. Spending is enforced by:
+
+- Daily and monthly call and cost limits in `call_model()`, which refuse calls once reached.
+- A maximum output-token limit and timeout on every model call.
+- A maximum request body size.
+- A rate limit per access token, so a leaked token cannot run up calls.
+- Cloud Run maximum instances of 1–2.
+
+Monitoring:
+
+- GCP budget alerts at 50%, 90%, and 100% of ₹500.
+- A monthly per-task token and cost total from the `call_model()` logs.
+- Review the bill once a month, and whenever an alert fires.
+
+If costs spike: disable the Gemini API key, rotate the Shortcuts access tokens, then investigate the logs.
+
+Free-tier limits and prices change. Check the current Google Cloud and Gemini pricing pages before relying on them.
+
+## Delivery roadmap
+
+The roadmap is sequential and conditional. Do not start all workstreams at once. If a stage does not meet its acceptance criteria, fix it before expanding scope.
+
+### Stage 0: Architecture and contracts
+
+- Create the `selfmax` repository with the module layout and automated boundary checks.
+- Document the Finance API integration and authentication contract.
+- Confirm the CFO's Gemini API key is on the paid tier.
+- Estimate monthly Gemini cost (tokens per call × expected calls per day) using current pricing.
+- Define agent manifests, health checks, and common response formats.
+- Define recommendation and action schemas.
+- Define data classification, privacy policies, and the approved-processors table.
+- Set up the SELFMAX Google Cloud project, Cloud Run instance limits, and budget alerts.
+
+**Exit criteria:** a documented, testable integration contract and a clear data-ownership model.
+
+### Stage 1: Platform foundation and Finance integration
+
+Keep this stage deliberately thin: sign-in, routing, and one Finance summary card. The CFO already has its own dashboard, so do not rebuild it here.
+
+- Create the platform API and authentication integration.
+- Create the agent router (a simple configuration list is enough initially).
+- Build the dashboard shell.
+- Integrate the existing CFO through a dedicated adapter.
+- Display Finance status and permitted summaries.
+- Add platform health checks and privacy-safe logs.
+
+**Exit criteria:** the dashboard can display the existing Finance Agent without taking ownership of its database or requiring changes to its internal architecture.
+
+### Stage 2: Body Agent vertical slice
+
+- Create the Body module.
+- Implement a minimal structured meal log.
+- Implement workout and exercise records.
+- Add historical queries and basic summaries.
+- Add photograph-assisted meal logging (photos are sent for recognition only, not stored).
+- Evaluate food recognition and portion-confirmation workflow.
+- Design HealthKit integration; do not assume Shortcuts provides every required capability.
+
+**Exit criteria:** meal and workout capture is reliable, quick, and more useful than maintaining separate notes.
+
+### Stage 3: Daily dashboard and recommendation framework
+
+- Aggregate agent summaries.
+- Add structured recommendations.
+- Add approve, edit, dismiss, and snooze decisions.
+- Add permission checks and action audit records.
+- Add notification limits and quiet hours.
+- Handle unavailable agents gracefully.
+
+**Exit criteria:** the user has a useful daily overview and can safely manage recommendations.
+
+### Stage 4: Growth Agent
+
+- Create the Growth module.
+- Implement goals, projects, milestones, and learning sessions.
+- Add weekly priorities and progress summaries.
+- Evaluate whether recommendations lead to completed work.
+
+**Exit criteria:** the agent helps complete measurable goals rather than generating plans without follow-through.
+
+### Stage 5: Skin Agent
+
+- Create the Skin module.
+- Implement routines, products, and dated observations.
+- Link observations to dated photos kept in the private Apple Photos album (no upload).
+- Add conservative progress comparisons and routine suggestions.
+
+**Exit criteria:** reliable personal history and useful, appropriately qualified suggestions.
+
+### Stage 6: Integration, privacy, and reliability review
+
+- Review monthly costs against the ₹500 budget.
+- Review cloud provider policies and model settings.
+- Test access isolation and service credentials.
+- Test backup restoration and data export/deletion.
+- Test agent failure isolation and API compatibility.
+- Evaluate recommendation quality and daily usage.
+- Remove unused infrastructure and features.
+
+**Exit criteria:** SELFMAX is useful, secure, recoverable, and maintainable within the user's weekly time budget and the ₹500/month cost budget.
+
+## Success criteria
+
+The initial six-month targets are:
+
+| Metric | Target |
+|---|---:|
+| Average usage | At least 5 days per week |
+| Normal daily interaction | Under 10 minutes |
+| Weekly maintenance | Under 3 hours |
+| Monthly running cost | Under ₹500 |
+| Capture processing | At least 95% correctly processed or explicitly flagged for correction |
+| Unauthorised sensitive cloud disclosure | Zero |
+| Recommendation usefulness | Measured through user feedback and outcomes |
+| Backup recovery | Successfully tested |
+
+These are acceptance targets, not guaranteed results. A record that is uncertain or incomplete should be flagged rather than silently counted as correct.
+
+Daily opens alone do not prove value. Measure whether SELFMAX improves decisions, reduces administrative effort, and helps complete meaningful goals.
+
+## Out of scope initially
+
+- Four fully autonomous agents.
+- Automated stock purchases or sales.
+- Medical diagnosis or automated exercise clearance.
+- Automated skincare diagnosis.
+- Training custom foundation models.
+- Kubernetes or distributed infrastructure for hypothetical scale.
+- Kafka or multiple task brokers before they are needed.
+- A full native iOS app before Shortcuts and the backend validate the workflows.
+- Automatic fallback to unapproved model providers.
+- Local model hosting.
+- Storing photographs on the server, or sending body or skin photographs to any model.
+- A separately deployed service per agent.
+- Always-on servers, VMs, or paid managed databases.
+- Large-scale multi-agent conversations.
+- Features without a demonstrated recurring use case.
+
+## Engineering principles
+
+1. **Keep domain boundaries explicit.** Agents own their records and business rules.
+2. **Keep contracts versioned.** Breaking changes require migration plans and compatibility tests.
+3. **Make operations idempotent.** Retries must not create duplicate meals, workouts, transactions, or actions.
+4. **Validate all model output.** Treat model output as untrusted input.
+5. **Preserve provenance.** Distinguish user-entered, device-sourced, database-sourced, estimated, and model-generated values.
+6. **Use deterministic calculations.** Do not delegate arithmetic or critical business rules to an LLM.
+7. **Enforce least privilege.** Each agent and service receives only the access it needs.
+8. **Design for failure.** One unavailable agent must not take down the dashboard.
+9. **Test restoration.** A backup that has never been restored is not a proven recovery plan.
+10. **Prefer boring technology.** Complexity must be justified by actual requirements.
+11. **Measure maintenance.** If the system consumes more time than it saves, simplify it.
+12. **Do not claim success prematurely.** A feature is complete only after its behaviour, privacy, and failure cases are tested.
+
+## Open decisions
+
+### Decided
+
+- Hosting: one Cloud Run service in a dedicated SELFMAX Google Cloud project; no always-on machine.
+- Database: Firestore.
+- Model provider: paid Gemini API.
+- Background jobs: Cloud Scheduler.
+- Budget: under ₹500/month for SELFMAX and the CFO together.
+
+### Still open
+
+These decisions must be confirmed before the corresponding implementation stage:
+
+- Dashboard sign-in. The leading option is Firebase Authentication with Google sign-in, restricted to the user's own account (free). Shortcuts use a private access token.
+- Whether body or skin photographs ever need server-side analysis or storage, and if so, their storage, encryption, and retention.
+- Exact Gemini model for each task, after task-specific evaluation.
+- HealthKit integration approach and native iOS timing.
+- Data export, deletion, backup, and recovery procedures.
+- Finance API service-to-service authentication and allowed scopes.
+
+Do not treat a proposed technology in this README as already deployed or configured.
+
+## Definition of done
+
+A feature is not done merely because an endpoint or UI component exists.
+
+It is done when:
+
+- The user workflow works end to end.
+- Data is validated and stored in the correct domain.
+- Permissions are enforced.
+- Sensitive data is handled according to its classification.
+- Errors and retries are safe.
+- Tests cover expected and failure behaviour.
+- The API and documentation are updated.
+- The feature can be operated without excessive manual maintenance.
+
+---
+
+**SELFMAX should earn its complexity through demonstrated usefulness. Build the smallest reliable system that makes everyday life easier, then expand it based on real usage.**
