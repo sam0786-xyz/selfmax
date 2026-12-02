@@ -125,22 +125,24 @@ function FinanceCard({ finance }: { finance: Extract<Finance, { state: "ready" |
         </div>
       </div>
 
-      <h3>
-        Spending in {summary.month}: {inr.format(total)}
-        {!summary.spending_complete && <span className="muted"> (partial)</span>}
-      </h3>
-      {categories.length === 0 ? (
-        <p className="muted">No bank debits yet this month.</p>
-      ) : (
-        <ul className="categories">
-          {categories.map(([category, amount]) => (
-            <li key={category}>
-              <span>{category}</span>
-              <span>{inr.format(amount)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <details>
+        <summary>
+          Spending in {summary.month}: {inr.format(total)}
+          {!summary.spending_complete && <span className="muted"> (partial)</span>}
+        </summary>
+        {categories.length === 0 ? (
+          <p className="muted">No bank debits yet this month.</p>
+        ) : (
+          <ul className="categories">
+            {categories.map(([category, amount]) => (
+              <li key={category}>
+                <span>{category}</span>
+                <span>{inr.format(amount)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
       {!summary.spending_complete && (
         <p className="muted small">The CFO no longer holds every transaction from this month, so totals may be low.</p>
       )}
