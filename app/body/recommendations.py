@@ -48,8 +48,8 @@ def _training_balance(workouts: list[Workout], today: date, now: datetime) -> li
                 Domain.BODY,
                 f"body.no_workouts:{last.id}",
                 f"No workouts logged for {idle} days",
-                f"Your last workout was {split_label(last.body_parts)} on {last.performed_on}.",
-                f"No workout has been logged since {last.performed_on}.",
+                f"Your last workout was {split_label(last.body_parts)} on {last.performed_on:%d %b}.",
+                f"No workout has been logged since {last.performed_on:%d %b}.",
                 [Evidence(source=f"body/workouts/{last.id}", description="Most recent workout")],
                 now,
             )
@@ -69,7 +69,7 @@ def _training_balance(workouts: list[Workout], today: date, now: datetime) -> li
                 Domain.BODY,
                 f"body.training_balance:{last_of_split.id}",
                 f"{label}: not trained for {days} days",
-                f"Your last {label} workout was on {split.last_performed_on}. You have trained other splits since.",
+                f"Your last {label} workout was on {split.last_performed_on:%d %b}. You have trained other splits since.",
                 f"{label} has been logged {sessions[label]} times recently, most recently {days} days ago.",
                 [Evidence(source=f"body/workouts/{last_of_split.id}", description=f"Last {label} workout")],
                 now,
@@ -130,7 +130,7 @@ def _progression_stalls(workouts: list[Workout], today: date, now: datetime) -> 
                 [
                     Evidence(
                         source=f"body/workouts/{s.workout.id}",
-                        description=f"{s.workout.performed_on}: top set {s.top_kg:g}x{s.top_reps}",
+                        description=f"{s.workout.performed_on:%d %b}: top set {s.top_kg:g}x{s.top_reps}",
                     )
                     for s in run
                 ],

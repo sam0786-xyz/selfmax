@@ -1,6 +1,7 @@
 """SELFMAX application entrypoint: middleware, error format, routers, dashboard."""
 
 import logging
+import mimetypes
 import time
 import uuid
 from pathlib import Path
@@ -85,6 +86,15 @@ app.include_router(growth_routes.router)
 app.include_router(skin_routes.router)
 app.include_router(recommendations.router)
 app.include_router(today.router)
+
+
+def register_static_types() -> None:
+    """Python's built-in type table lacks woff2 and the slim container image has no system
+    MIME file, so without this the dashboard's fonts are served as application/octet-stream."""
+    mimetypes.add_type("font/woff2", ".woff2")
+
+
+register_static_types()
 
 if DASHBOARD_DIR.is_dir():
     app.mount("/", StaticFiles(directory=DASHBOARD_DIR, html=True), name="dashboard")
