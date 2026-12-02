@@ -9,6 +9,7 @@ from app.growth import recommendations as growth
 from app.platform import recommendations as recs
 from app.platform.recommendations import review
 from app.platform.schemas import Domain, Evidence
+from app.skin import recommendations as skin
 from tests.conftest import AUTH
 from tests.test_recommendations import MemoryRecommendations
 
@@ -22,6 +23,7 @@ def rec(agent, key):
 @pytest.fixture
 def store(client, monkeypatch):
     monkeypatch.setattr(growth, "current", lambda today, now: [])
+    monkeypatch.setattr(skin, "current", lambda today, now: [])
     memory = MemoryRecommendations()
     client.app.dependency_overrides[recs.get_recommendation_store] = lambda: memory
     yield memory
@@ -43,7 +45,7 @@ def test_collects_from_every_agent(client, store, monkeypatch):
     response = client.get("/v1/today", headers=AUTH)
     assert response.status_code == 200
     assert sorted(r["title"] for r in response.json()["recommendations"]) == ["body.y", "finance.x", "growth.z"]
-    assert agents(response) == {"finance": "ok", "body": "ok", "growth": "ok"}
+    assert agents(response) == {"finance": "ok", "body": "ok", "growth": "ok", "skin": "ok"}
     assert len(store.stored) == 3
 
 
@@ -57,13 +59,13 @@ def test_one_agent_failing_does_not_hide_the_others(client, store, monkeypatch):
     monkeypatch.setattr(finance, "current", finance_down)
     monkeypatch.setattr(body, "current", lambda today, now: [rec(Domain.BODY, "body.y")])
     response = client.get("/v1/today", headers=AUTH)
-    assert agents(response) == {"finance": "down", "body": "ok", "growth": "ok"}
+    assert agents(response) == {"finance": "down", "body": "ok", "growth": "ok", "skin": "ok"}
     assert [r["title"] for r in response.json()["recommendations"]] == ["body.y"]
 
     monkeypatch.setattr(body, "current", body_down)
     response = client.get("/v1/today", headers=AUTH)
     assert response.status_code == 200
-    assert agents(response) == {"finance": "down", "body": "down", "growth": "ok"}
+    assert agents(response) == {"finance": "down", "body": "down", "growth": "ok", "skin": "ok"}
 
 
 def test_requires_access(client, store):

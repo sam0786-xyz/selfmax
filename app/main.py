@@ -17,6 +17,7 @@ from app.finance import routes as finance_routes
 from app.growth import routes as growth_routes
 from app.platform import auth, recommendations
 from app.platform.schemas import ErrorResponse
+from app.skin import routes as skin_routes
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("selfmax")
@@ -81,6 +82,7 @@ app.include_router(auth.router)
 app.include_router(finance_routes.router)
 app.include_router(body_routes.router)
 app.include_router(growth_routes.router)
+app.include_router(skin_routes.router)
 app.include_router(recommendations.router)
 app.include_router(today.router)
 
