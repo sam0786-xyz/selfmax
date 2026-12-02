@@ -43,6 +43,21 @@ gcloud run deploy selfmax --source . --region us-central1 --project $P \
 
 `--allow-unauthenticated` lets requests reach the app, which enforces the access token itself (as the CFO does).
 
+Image cleanup: keep the 3 newest images in the `cloud-run-source-deploy` repository (created by the first deploy) and delete older ones, so storage stays inside the free 0.5 GB. Keep rules take priority over delete rules.
+
+```bash
+cat > cleanup-policy.json <<'JSON'
+[
+  {"name": "keep-latest-3", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 3}},
+  {"name": "delete-older", "action": {"type": "Delete"}, "condition": {"tagState": "any"}}
+]
+JSON
+gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy --project $P --location us-central1 \
+  --policy cleanup-policy.json --no-dry-run
+```
+
+Rolling back further than the 3 newest images needs a rebuild from the matching commit.
+
 ## Access token
 
 Read it when signing in on a new device:
