@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Icon, Skeleton } from "./ui";
+
 // Mirror Today, Recommendation and Health in app/today.py and app/platform/schemas.py.
 type Recommendation = {
   id: string;
@@ -18,6 +20,8 @@ type Today = { date: string; recommendations: Recommendation[]; agents: Health[]
 type Data = { state: "loading" } | { state: "ready"; today: Today } | { state: "unavailable"; requestId?: string };
 
 const AGENT_NAMES: Record<string, string> = { finance: "Finance", body: "Body", skin: "Skin", growth: "Growth" };
+const RANK = { high: 0, normal: 1, low: 2 };
+const SHOWN = 3; // the rest behind "Show all"
 
 async function loadToday(): Promise<Data> {
   try {
@@ -37,8 +41,12 @@ function tomorrowMorning(): string {
   return next.toISOString();
 }
 
-export function TodayCard() {
+const nameList = (names: string[]) => (names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+
+export function UpNext() {
   const [data, setData] = useState<Data>({ state: "loading" });
+  const [all, setAll] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState("");
   const refresh = useCallback(() => loadToday().then(setData), []);
 
@@ -59,38 +67,75 @@ export function TodayCard() {
     refresh();
   }
 
-  if (data.state === "loading") return null;
+  async function retry() {
+    setRetrying(true);
+    await refresh();
+    setRetrying(false);
+  }
+
+  if (data.state === "loading") {
+    return (
+      <section className="stack">
+        <div className="section-head">
+          <h2>Up next</h2>
+        </div>
+        <Skeleton lines={4} />
+      </section>
+    );
+  }
 
   if (data.state === "unavailable") {
     return (
-      <section className="card">
-        <h2>Today</h2>
-        <p className="muted">The daily overview is unavailable right now.</p>
+      <section className="stack">
+        <h2>Up next</h2>
+        <div className="notice">
+          <span className="small">
+            <Icon name="offline" size={18} /> The daily overview couldn&apos;t load.
+          </span>
+          <button type="button" className="secondary" disabled={retrying} onClick={retry}>
+            {retrying ? "Checking…" : "Retry"}
+          </button>
+        </div>
         {data.requestId && <p className="muted small">Request ID: {data.requestId}</p>}
       </section>
     );
   }
 
-  const { recommendations, agents } = data.today;
-  const down = agents.filter((agent) => agent.status !== "ok").map((agent) => AGENT_NAMES[agent.domain] ?? agent.domain);
+  const recommendations = [...data.today.recommendations].sort((a, b) => RANK[a.priority] - RANK[b.priority]);
+  const shown = all ? recommendations : recommendations.slice(0, SHOWN);
+  const down = data.today.agents.filter((agent) => agent.status !== "ok").map((agent) => AGENT_NAMES[agent.domain] ?? agent.domain);
 
   return (
-    <section className="card">
-      <h2>Today</h2>
-      {recommendations.length === 0 && <p className="muted">Nothing needs your attention.</p>}
-      {recommendations.map((recommendation) => (
-        <div key={recommendation.id} className={`rec${recommendation.priority === "high" ? " high" : ""}`}>
-          <span className="label">{AGENT_NAMES[recommendation.agent] ?? recommendation.agent}</span>
-          <strong>{recommendation.title}</strong>
-          <p className="small">{recommendation.summary}</p>
+    <section className="stack">
+      <div className="section-head">
+        <h2>Up next</h2>
+        {recommendations.length > 0 && <span className="count">{recommendations.length === 1 ? "1 item" : `${recommendations.length} items`}</span>}
+      </div>
+      {recommendations.length === 0 && (
+        <p className="empty card">
+          <Icon name="check" /> Nothing needs your attention.
+        </p>
+      )}
+      {shown.map((recommendation) => (
+        <article key={recommendation.id} className={`card rec${recommendation.priority === "high" ? " high" : ""}`}>
+          <div className="chips">
+            <span className="tag">{AGENT_NAMES[recommendation.agent] ?? recommendation.agent}</span>
+            {recommendation.priority === "high" && <span className="tag high">High priority</span>}
+          </div>
+          <h3>{recommendation.title}</h3>
+          <p className="small muted">{recommendation.summary}</p>
           <details>
-            <summary className="small">Why</summary>
-            <p className="muted small">{recommendation.rationale}</p>
-            <ul className="muted small">
-              {recommendation.evidence.map((item, index) => (
-                <li key={index}>{item.description}</li>
-              ))}
-            </ul>
+            <summary>
+              <Icon name="info" size={16} /> Why
+            </summary>
+            <div className="why small muted">
+              <p>{recommendation.rationale}</p>
+              <ul>
+                {recommendation.evidence.map((item, index) => (
+                  <li key={index}>{item.description}</li>
+                ))}
+              </ul>
+            </div>
           </details>
           <div className="actions">
             <button type="button" onClick={() => decide(recommendation, "approve")}>
@@ -99,14 +144,28 @@ export function TodayCard() {
             <button type="button" className="secondary" onClick={() => decide(recommendation, "snooze")}>
               Tomorrow
             </button>
-            <button type="button" className="secondary" onClick={() => decide(recommendation, "dismiss")}>
+            <button type="button" className="text" onClick={() => decide(recommendation, "dismiss")}>
               Dismiss
             </button>
           </div>
-        </div>
+        </article>
       ))}
+      {recommendations.length > SHOWN && (
+        <button type="button" className="secondary" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${recommendations.length}`}
+        </button>
+      )}
       {error && <p className="error">{error}</p>}
-      {down.length > 0 && <p className="muted small">Not checked: {down.join(", ")} unavailable right now.</p>}
+      {down.length > 0 && (
+        <div className="notice">
+          <span className="small">
+            <Icon name="offline" size={18} /> {nameList(down)} couldn&apos;t be checked.
+          </span>
+          <button type="button" className="secondary" disabled={retrying} onClick={retry}>
+            {retrying ? "Checking…" : "Retry"}
+          </button>
+        </div>
+      )}
     </section>
   );
 }

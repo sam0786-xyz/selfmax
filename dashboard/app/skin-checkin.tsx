@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Skeleton } from "./ui";
+
 // Mirror Observation, Comparison and SummaryDraft in app/skin/observations.py.
 type Concern = "acne" | "dryness" | "oiliness" | "redness" | "pigmentation" | "texture";
 type Level = "mild" | "moderate" | "severe";
@@ -95,11 +97,11 @@ export function SkinCheckInCard() {
     setSummarising(false);
   }
 
-  if (data.state === "loading") return null;
+  if (data.state === "loading") return <Skeleton />;
   if (data.state === "unavailable") {
     return (
       <section className="card">
-        <h2>Skin check-in</h2>
+        <h2>Check-in</h2>
         <p className="muted">Check-ins are unavailable right now.</p>
         {data.requestId && <p className="muted small">Request ID: {data.requestId}</p>}
       </section>
@@ -112,7 +114,7 @@ export function SkinCheckInCard() {
 
   return (
     <section className="card">
-      <h2>Skin check-in</h2>
+      <h2>Check-in</h2>
       {todays && !editing ? (
         <div className="workout-head">
           <span className="small">
