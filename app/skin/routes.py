@@ -1,14 +1,16 @@
-"""Skin API: products, morning and evening routines, and routine logs."""
+"""Skin API: products, morning and evening routines, routine logs, and check-ins."""
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 
-from app.platform import config
+from app.platform import config, model
 from app.platform.auth import require_access
 from app.platform.schemas import Domain, Provenance
+from app.skin import observations as checkins
 from app.skin import routines as skin
+from app.skin.observations import Comparison, Observation, ObservationIn, SummaryDraft
 from app.skin.routines import (
     LoggedProduct,
     Product,
@@ -28,6 +30,7 @@ from app.skin.store import SkinStore, get_skin_store
 
 RECORD_ID = r"^[0-9a-f]{32}$"
 STREAK_WINDOW_DAYS = 120  # logs read for streaks and usage
+HISTORY_DAYS = 120  # check-ins (and logs) read for history, comparisons, and summaries
 
 router = APIRouter(prefix="/v1/skin", dependencies=[Depends(require_access)])
 
@@ -139,7 +142,7 @@ def skin_today(store: SkinStore = Depends(get_skin_store)) -> SkinToday:
 def _log_date(logged_on: date) -> date:
     today = _today()
     if not today - timedelta(days=skin.BACKFILL_DAYS) <= logged_on <= today:
-        raise HTTPException(status_code=422, detail=f"Routines can be logged for today or up to {skin.BACKFILL_DAYS} days back.")
+        raise HTTPException(status_code=422, detail=f"Pick today or a day up to {skin.BACKFILL_DAYS} days back.")
     return logged_on
 
 
@@ -167,3 +170,68 @@ def log_routine(logged_on: date, routine: RoutineName, body: RoutineLogIn, store
 def undo_log(logged_on: date, routine: RoutineName, store: SkinStore = Depends(get_skin_store)) -> None:
     if not store.delete_log(log_id(logged_on, routine)):
         raise HTTPException(status_code=404, detail="Nothing logged for that routine on that day.")
+
+
+# --- Check-ins ---
+
+
+@router.get("/observations")
+def list_observations(store: SkinStore = Depends(get_skin_store)) -> list[Observation]:
+    since = _today() - timedelta(days=HISTORY_DAYS)
+    return sorted(store.observations_since(since), key=lambda o: o.observed_on, reverse=True)
+
+
+@router.put("/observations/{observed_on}")
+def check_in(observed_on: date, body: ObservationIn, store: SkinStore = Depends(get_skin_store)) -> Observation:
+    """Checking in again on the same day replaces that day's check-in."""
+    day = _log_date(observed_on)
+    products = {p.id: p for p in store.products()}
+    if any(pid not in products for pid in body.suspects):
+        raise HTTPException(status_code=422, detail="Every suspected product must be one of your products.")
+    observation = Observation(
+        **_record(
+            id=day.isoformat(),
+            observed_on=day,
+            overall=body.overall,
+            concerns=body.concerns,
+            note=(body.note or "").strip() or None,
+            photos_taken=body.photos_taken,
+            reaction=body.reaction,
+            suspects=[LoggedProduct(product_id=pid, name=products[pid].name) for pid in dict.fromkeys(body.suspects)],
+        )
+    )
+    store.put_observation(observation)
+    return observation
+
+
+@router.delete("/observations/{observed_on}", status_code=204)
+def delete_observation(observed_on: date, store: SkinStore = Depends(get_skin_store)) -> None:
+    if not store.delete_observation(observed_on.isoformat()):
+        raise HTTPException(status_code=404, detail="No check-in on that day.")
+
+
+def _history(store: SkinStore, today: date) -> tuple[list[Observation], list[RoutineLog], list[Product]]:
+    since = today - timedelta(days=HISTORY_DAYS)
+    return store.observations_since(since), store.logs_since(since), store.products()
+
+
+@router.get("/progress")
+def get_progress(store: SkinStore = Depends(get_skin_store)) -> list[Comparison]:
+    today = _today()
+    return checkins.progress(*_history(store, today), today)
+
+
+@router.post("/summary")
+def summary(store: SkinStore = Depends(get_skin_store)) -> SummaryDraft:
+    """A Gemini summary of recent check-ins, on request. Not saved."""
+    today = _today()
+    observations, logs, products = _history(store, today)
+    if len(observations) < checkins.MIN_CHECKINS:
+        raise HTTPException(status_code=422, detail=f"Do at least {checkins.MIN_CHECKINS} check-ins first.")
+    comparisons = checkins.progress(observations, logs, products, today)
+    try:
+        return checkins.summarise(observations, store.routines(), products, comparisons)
+    except model.ModelUnavailable as error:
+        if error.reason == "limit_reached":
+            raise HTTPException(status_code=429, detail="Today's summary limit is reached. Try again tomorrow.")
+        raise HTTPException(status_code=503, detail="Summaries are unavailable right now.")

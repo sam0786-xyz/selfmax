@@ -6,11 +6,13 @@ from datetime import date
 from google.cloud import firestore as fs
 
 from app.platform import firestore
+from app.skin.observations import Observation
 from app.skin.routines import Product, RoutineLog, Routines
 
 PRODUCTS = "skin_products"
 ROUTINES = "skin_routines"
 LOGS = "skin_logs"
+OBSERVATIONS = "skin_observations"
 
 
 class SkinStore:
@@ -19,6 +21,9 @@ class SkinStore:
 
     def _logs(self):
         return firestore.client().collection(LOGS)
+
+    def _observations(self):
+        return firestore.client().collection(OBSERVATIONS)
 
     def _routines(self):
         return firestore.client().collection(ROUTINES).document("current")
@@ -48,6 +53,20 @@ class SkinStore:
 
     def delete_log(self, log_id: str) -> bool:
         document = self._logs().document(log_id)
+        if not document.get().exists:
+            return False
+        document.delete()
+        return True
+
+    def observations_since(self, since: date) -> list[Observation]:
+        query = self._observations().where(filter=fs.FieldFilter("observed_on", ">=", since.isoformat()))
+        return [Observation.model_validate(doc.to_dict()) for doc in query.stream()]
+
+    def put_observation(self, observation: Observation) -> None:
+        self._observations().document(observation.id).set(observation.model_dump(mode="json"))
+
+    def delete_observation(self, observation_id: str) -> bool:
+        document = self._observations().document(observation_id)
         if not document.get().exists:
             return False
         document.delete()

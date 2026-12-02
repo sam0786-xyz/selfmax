@@ -13,7 +13,7 @@ TODAY = date(2026, 12, 2)  # a Wednesday (weekday 2)
 
 class MemorySkin:
     def __init__(self):
-        self.product_docs, self.routine_doc, self.log_docs = {}, Routines(), {}
+        self.product_docs, self.routine_doc, self.log_docs, self.observation_docs = {}, Routines(), {}, {}
 
     def products(self):
         return list(self.product_docs.values())
@@ -38,6 +38,15 @@ class MemorySkin:
 
     def delete_log(self, log_id):
         return self.log_docs.pop(log_id, None) is not None
+
+    def observations_since(self, since):
+        return [o for o in self.observation_docs.values() if o.observed_on >= since]
+
+    def put_observation(self, observation):
+        self.observation_docs[observation.id] = observation
+
+    def delete_observation(self, observation_id):
+        return self.observation_docs.pop(observation_id, None) is not None
 
 
 @pytest.fixture
