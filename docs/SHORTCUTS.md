@@ -18,6 +18,8 @@ Dips: 0x12x3
 
 Each set is `WEIGHTxREPS` in kilograms. Add `xSETS` to repeat a set: `60x8x3` is three sets of 8 at 60 kg. `0` kg is bodyweight.
 
+To log a meal, type or dictate it with the keyboard's microphone ("2 rotis, dal and a bowl of curd") and tap **Estimate**. Gemini splits it into items with portions, calories and macros; nothing is saved until you check them, correct anything that is off, and tap **Save meal**. If estimates are unavailable or today's limit is reached, use **Enter by hand**.
+
 ## Log workout Shortcut (optional, for Siri)
 
 The same flow as a Shortcut. It offers the splits you have already logged; log a new combination once in the Home Screen app first.

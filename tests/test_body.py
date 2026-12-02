@@ -4,22 +4,7 @@ import pytest
 
 from app.body.store import get_store
 from app.body.workouts import BodyPart, Workout, format_log, parse_log, summarize_progress, summarize_splits
-from tests.conftest import AUTH
-
-
-class MemoryStore:
-    def __init__(self):
-        self.workouts: dict[str, Workout] = {}
-
-    def add(self, workout):
-        self.workouts[workout.id] = workout
-
-    def recent(self, limit):
-        ordered = sorted(self.workouts.values(), key=lambda w: (w.performed_on, w.created_at), reverse=True)
-        return ordered[:limit]
-
-    def delete(self, workout_id):
-        return self.workouts.pop(workout_id, None) is not None
+from tests.conftest import AUTH, MemoryStore
 
 
 @pytest.fixture
@@ -159,7 +144,7 @@ class TestRoutes:
         response = log(client, "Squat: 100x5\nBench")
         assert response.status_code == 422
         assert response.json()["message"].startswith("Line 2:")
-        assert store.workouts == {}
+        assert store.records == {}
 
     @pytest.mark.parametrize(
         "body",

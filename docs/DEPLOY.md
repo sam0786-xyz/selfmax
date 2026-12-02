@@ -47,6 +47,15 @@ gcloud run deploy selfmax --source . --region us-central1 --project $P \
   --set-secrets SELFMAX_ACCESS_TOKEN=selfmax-access-token:latest
 ```
 
+Gemini (meal estimates): the paid-tier key is stored in this project too, readable only by the app.
+
+```bash
+# Paste the paid-tier key when prompted; it is not echoed or saved in shell history.
+read -rs KEY && printf %s "$KEY" | gcloud secrets create selfmax-gemini-api-key --data-file=- --project $P && unset KEY
+gcloud secrets add-iam-policy-binding selfmax-gemini-api-key --member serviceAccount:$SA --role roles/secretmanager.secretAccessor --project $P
+gcloud run services update selfmax --region us-central1 --project $P --update-secrets GEMINI_API_KEY=selfmax-gemini-api-key:latest
+```
+
 `--allow-unauthenticated` lets requests reach the app, which enforces the access token itself (as the CFO does).
 
 Only the app's service account reads or writes Firestore. `selfmax-2027` is not a Firebase project, so there is no client SDK path to the database; if Firebase is ever added, deploy security rules that deny all client access first.
