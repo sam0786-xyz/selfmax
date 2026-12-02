@@ -1,10 +1,12 @@
-"""Skin recommendations, from fixed rules over the user's routine logs and check-ins.
+"""Skin recommendations, from fixed rules over the user's routines, routine logs, and check-ins.
 No model, no photos, and nothing that reads as a diagnosis."""
 
 from datetime import date, datetime, timedelta
 
 from app.platform.recommendations import review
 from app.platform.schemas import Domain, Evidence, Priority, Recommendation
+from app.skin import conflicts
+from app.skin.conflicts import Conflict
 from app.skin.observations import Observation
 from app.skin.routines import RoutineLog, RoutineName, Routines
 from app.skin.store import get_skin_store
@@ -17,8 +19,10 @@ REACTION_DAYS = 30  # a product suspected in 2 or more reactions within this man
 def current(today: date, now: datetime) -> list[Recommendation]:
     store = get_skin_store()
     since = today - timedelta(days=60)
-    routine_recs = propose(store.routines(), store.logs_since(since), today, now)
-    return routine_recs + propose_checkins(store.observations_since(since), today, now)
+    routines = store.routines()
+    routine_recs = propose(routines, store.logs_since(since), today, now)
+    conflict_recs = propose_conflicts(conflicts.find(routines, store.products()), now)
+    return routine_recs + conflict_recs + propose_checkins(store.observations_since(since), today, now)
 
 
 def propose(routines: Routines, logs: list[RoutineLog], today: date, now: datetime) -> list[Recommendation]:
@@ -88,6 +92,25 @@ def propose_checkins(observations: list[Observation], today: date, now: datetime
                 [Evidence(source=f"skin/observations/{o.observed_on}", description=f"Reaction on {o.observed_on:%d %b}") for o in found],
                 now,
                 priority=Priority.HIGH,
+            )
+        )
+    return recommendations
+
+
+def propose_conflicts(found: list[Conflict], now: datetime) -> list[Recommendation]:
+    recommendations = []
+    for c in found:
+        first, second = c.products
+        where = f"{c.routine.value} routine, {conflicts.days_text(c.days)}"
+        recommendations.append(
+            review(
+                Domain.SKIN,
+                f"skin.conflict:{c.rule}:{c.routine.value}:{':'.join(c.product_ids)}",
+                f"Possible conflict: {first} + {second}",
+                f"{c.title} in your {where}. {c.advice}",
+                f"{c.why} Evidence: {c.evidence}. This is a general caution, not a diagnosis; a dermatologist's advice comes first.",
+                [Evidence(source=f"skin/routines/{c.routine.value}", description=f"{first} and {second}: {where}")],
+                now,
             )
         )
     return recommendations

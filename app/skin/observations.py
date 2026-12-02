@@ -15,7 +15,7 @@ from pydantic import Field, model_validator
 
 from app.platform import model
 from app.platform.schemas import Record, StrictModel
-from app.skin.routines import LoggedProduct, Product, ProductStatus, RoutineLog, Routines
+from app.skin.routines import LoggedProduct, Product, ProductStatus, RoutineLog, Routines, describe_routines
 
 COMPARE_DAYS = 28  # each side of a comparison
 MIN_CHECKINS = 3  # per side, or the comparison is not shown
@@ -169,25 +169,9 @@ class SummaryDraft(Summary):
     model: str
 
 
-DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
-
 def summarise(observations: list[Observation], routines: Routines, products: list[Product], comparisons: list[Comparison]) -> SummaryDraft:
     """Sends check-ins, routine product names with key ingredients, and comparisons; no photos, IDs, or brands.
     Raises model.ModelUnavailable."""
-    active = {p.id: p for p in products if p.status == ProductStatus.ACTIVE}
-
-    def steps(routine: list) -> list[dict]:
-        return [
-            {
-                "product": active[s.product_id].name,
-                "ingredients": active[s.product_id].ingredients,
-                "days": [DAY_NAMES[d] for d in s.days] or "every day",
-            }
-            for s in routine
-            if s.product_id in active
-        ]
-
     recent = sorted(observations, key=lambda o: o.observed_on, reverse=True)[:SUMMARY_CHECKINS]
     prompt = json.dumps(
         {
@@ -202,7 +186,7 @@ def summarise(observations: list[Observation], routines: Routines, products: lis
                 }
                 for o in recent
             ],
-            "routines": {"morning": steps(routines.morning), "evening": steps(routines.evening)},
+            "routines": describe_routines(routines, products),
             "comparisons": [
                 {"title": c.title, "changes": {ch.label: f"{ch.before} -> {ch.after} ({ch.direction})" for ch in c.changes}}
                 for c in comparisons
