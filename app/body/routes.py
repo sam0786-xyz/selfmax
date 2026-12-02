@@ -1,4 +1,4 @@
-"""Body API: log workouts, list history, progression summaries."""
+"""Body API: log workouts, list history, splits to start from, progression summaries."""
 
 import uuid
 from datetime import UTC, datetime
@@ -6,12 +6,21 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from app.body.store import WorkoutStore, get_store
-from app.body.workouts import SCHEMA_VERSION, ExerciseProgress, Workout, WorkoutLog, parse_log, summarize_progress
+from app.body.workouts import (
+    SCHEMA_VERSION,
+    ExerciseProgress,
+    Split,
+    Workout,
+    WorkoutLog,
+    parse_log,
+    summarize_progress,
+    summarize_splits,
+)
 from app.platform import config
 from app.platform.auth import require_access
 from app.platform.schemas import Domain, Provenance
 
-PROGRESS_WINDOW = 200  # most recent workouts considered for progression
+PROGRESS_WINDOW = 200  # most recent workouts considered for progression and splits
 
 router = APIRouter(prefix="/v1/body", dependencies=[Depends(require_access)])
 
@@ -30,6 +39,7 @@ def create_workout(body: WorkoutLog, store: WorkoutStore = Depends(get_store)) -
         provenance=Provenance.USER_ENTERED,
         created_at=datetime.now(UTC),
         performed_on=body.performed_on,
+        body_parts=body.body_parts,
         exercises=exercises,
         notes=(body.notes or "").strip() or None,
     )
@@ -45,6 +55,11 @@ def list_workouts(limit: int = Query(default=50, ge=1, le=200), store: WorkoutSt
 @router.get("/workouts/progress")
 def workout_progress(store: WorkoutStore = Depends(get_store)) -> list[ExerciseProgress]:
     return summarize_progress(store.recent(PROGRESS_WINDOW))
+
+
+@router.get("/splits")
+def list_splits(store: WorkoutStore = Depends(get_store)) -> dict[str, Split]:
+    return summarize_splits(store.recent(PROGRESS_WINDOW))
 
 
 @router.delete("/workouts/{workout_id}", status_code=204)

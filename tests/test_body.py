@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from app.body.store import get_store
-from app.body.workouts import Workout, parse_log, summarize_progress
+from app.body.workouts import BodyPart, Workout, format_log, parse_log, summarize_progress, summarize_splits
 from tests.conftest import AUTH
 
 
@@ -30,8 +30,9 @@ def store(client):
     client.app.dependency_overrides.clear()
 
 
-def log(client, text, performed_on="2026-12-02", **extra):
-    return client.post("/v1/body/workouts", headers=AUTH, json={"performed_on": performed_on, "log": text, **extra})
+def log(client, text, performed_on="2026-12-02", body_parts=("legs",), **extra):
+    body = {"performed_on": performed_on, "body_parts": list(body_parts), "log": text, **extra}
+    return client.post("/v1/body/workouts", headers=AUTH, json=body)
 
 
 class TestParseLog:
@@ -60,8 +61,33 @@ class TestParseLog:
         with pytest.raises(ValueError, match="empty"):
             parse_log("\n  \n")
 
+    def test_format_log_round_trips(self):
+        text = "Bench press: 60x8x3, 62.5x6\nPull-up: 0x10, 0x8, 0x10"
+        assert format_log(parse_log(text)) == text
 
-def workout(performed_on, text, minutes=0):
+
+class TestSplits:
+    def test_recent_splits_first_then_unlogged_defaults(self):
+        splits = summarize_splits([
+            workout(date(2026, 11, 28), "Bench press: 60x8x3", body_parts=["triceps", "chest"]),
+            workout(date(2026, 12, 1), "Bench press: 62.5x8x3\nDips: 0x12x3", body_parts=["chest", "triceps"]),
+            workout(date(2026, 11, 30), "Plank: 0x60", body_parts=["core", "back", "biceps"]),
+        ])
+
+        assert list(splits) == ["Chest + Triceps", "Back + Biceps + Core", "Back + Biceps", "Shoulders + Legs"]
+        chest = splits["Chest + Triceps"]
+        assert chest.body_parts == [BodyPart.CHEST, BodyPart.TRICEPS]
+        assert chest.last_performed_on == date(2026, 12, 1)
+        assert chest.log == "Bench press: 62.5x8x3\nDips: 0x12x3"  # the latest, ready to edit
+        assert splits["Back + Biceps"].log == ""
+        assert splits["Back + Biceps"].last_performed_on is None
+
+    def test_body_parts_are_canonical(self):
+        w = workout(date(2026, 12, 1), "Curl: 10x12", body_parts=["biceps", "back", "biceps"])
+        assert w.body_parts == [BodyPart.BACK, BodyPart.BICEPS]
+
+
+def workout(performed_on, text, minutes=0, body_parts=("legs",)):
     return Workout(
         id=f"{performed_on}-{minutes}",
         domain="body",
@@ -70,6 +96,7 @@ def workout(performed_on, text, minutes=0):
         provenance="user_entered",
         created_at=datetime(2026, 12, 1, tzinfo=UTC) + timedelta(minutes=minutes),
         performed_on=performed_on,
+        body_parts=list(body_parts),
         exercises=parse_log(text),
     )
 
@@ -110,7 +137,9 @@ class TestProgress:
 class TestRoutes:
     def test_requires_access(self, client, store):
         assert client.get("/v1/body/workouts").status_code == 401
-        assert client.post("/v1/body/workouts", json={"performed_on": "2026-12-02", "log": "Squat: 100x5"}).status_code == 401
+        body = {"performed_on": "2026-12-02", "body_parts": ["legs"], "log": "Squat: 100x5"}
+        assert client.post("/v1/body/workouts", json=body).status_code == 401
+        assert client.get("/v1/body/splits").status_code == 401
 
     def test_log_and_list(self, client, store):
         response = log(client, "Squat: 100x5x3", notes="  felt good  ")
@@ -120,6 +149,7 @@ class TestRoutes:
         assert saved["provenance"] == "user_entered"
         assert saved["model"] is None
         assert saved["notes"] == "felt good"
+        assert saved["body_parts"] == ["legs"]
         assert len(saved["exercises"][0]["sets"]) == 3
 
         listed = client.get("/v1/body/workouts", headers=AUTH).json()
@@ -134,9 +164,12 @@ class TestRoutes:
     @pytest.mark.parametrize(
         "body",
         [
-            {"performed_on": "2026-12-02T10:00:00+05:30", "log": "Squat: 100x5"},  # a datetime, not a date
-            {"performed_on": "2026-12-02", "log": "Squat: 100x5", "extra": 1},
-            {"log": "Squat: 100x5"},
+            {"performed_on": "2026-12-02T10:00:00+05:30", "body_parts": ["legs"], "log": "Squat: 100x5"},  # a datetime, not a date
+            {"performed_on": "2026-12-02", "body_parts": ["legs"], "log": "Squat: 100x5", "extra": 1},
+            {"body_parts": ["legs"], "log": "Squat: 100x5"},
+            {"performed_on": "2026-12-02", "log": "Squat: 100x5"},  # no body parts
+            {"performed_on": "2026-12-02", "body_parts": [], "log": "Squat: 100x5"},
+            {"performed_on": "2026-12-02", "body_parts": ["glutes"], "log": "Squat: 100x5"},
         ],
     )
     def test_invalid_body_is_422(self, client, store, body):
@@ -148,6 +181,16 @@ class TestRoutes:
         (squat,) = client.get("/v1/body/workouts/progress", headers=AUTH).json()
         assert squat["last_top_weight_kg"] == 105
         assert squat["previous_top_weight_kg"] == 100
+
+    def test_splits_start_from_the_last_workout(self, client, store):
+        log(client, "Pull-up: 0x10x3\nCurl: 12.5x10x3", body_parts=["biceps", "back"])
+        splits = client.get("/v1/body/splits", headers=AUTH).json()
+        assert splits["Back + Biceps"] == {
+            "body_parts": ["back", "biceps"],
+            "last_performed_on": "2026-12-02",
+            "log": "Pull-up: 0x10x3\nCurl: 12.5x10x3",
+        }
+        assert splits["Chest + Triceps"]["log"] == ""
 
     def test_delete(self, client, store):
         workout_id = log(client, "Squat: 100x5").json()["id"]

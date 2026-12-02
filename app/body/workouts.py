@@ -7,12 +7,17 @@ per line, sets as WEIGHTxREPS, with an optional xSETS for repeated sets:
     Pull-up: 0x10x3
 
 Weight is in kilograms; 0 means bodyweight. Parsing is deterministic: no model.
+
+Each workout is also tagged with the body parts it trained. A split, such as
+Back + Biceps, is just that set of parts; there is no separate split record.
 """
 
 import re
 from datetime import date
+from enum import StrEnum
+from typing import Annotated
 
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from app.platform.schemas import Record, StrictModel
 
@@ -21,6 +26,26 @@ MAX_EXERCISES = 30
 MAX_SETS = 50
 
 _SET = re.compile(r"^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+)(?:\s*[x×]\s*(\d+))?$", re.IGNORECASE)
+
+
+class BodyPart(StrEnum):
+    CHEST = "chest"
+    BACK = "back"
+    SHOULDERS = "shoulders"
+    BICEPS = "biceps"
+    TRICEPS = "triceps"
+    LEGS = "legs"
+    CORE = "core"
+
+
+# Always offered, even before they have been logged.
+DEFAULT_SPLITS = [
+    (BodyPart.CHEST, BodyPart.TRICEPS),
+    (BodyPart.BACK, BodyPart.BICEPS),
+    (BodyPart.SHOULDERS, BodyPart.LEGS),
+]
+
+_PART_ORDER = list(BodyPart)
 _FORMAT_HINT = "write each line as 'Exercise: WEIGHTxREPS, ...', e.g. 'Bench press: 60x8x3, 65x6'"
 
 
@@ -34,18 +59,38 @@ class Exercise(StrictModel):
     sets: list[WorkoutSet] = Field(min_length=1, max_length=MAX_SETS)
 
 
+def canonical_parts(parts: list[BodyPart]) -> list[BodyPart]:
+    """Deduplicated, in BodyPart order, so a split has one spelling."""
+    return sorted(set(parts), key=_PART_ORDER.index)
+
+
+def split_label(parts: list[BodyPart]) -> str:
+    return " + ".join(part.value.capitalize() for part in canonical_parts(parts))
+
+
+BodyParts = Annotated[list[BodyPart], Field(min_length=1, max_length=len(BodyPart)), AfterValidator(canonical_parts)]
+
+
 class WorkoutLog(StrictModel):
     """What the dashboard and the Shortcut send."""
 
     performed_on: date
+    body_parts: BodyParts
     log: str = Field(min_length=1, max_length=4000)
     notes: str | None = Field(default=None, max_length=500)
 
 
 class Workout(Record):
     performed_on: date
+    body_parts: BodyParts
     exercises: list[Exercise] = Field(min_length=1, max_length=MAX_EXERCISES)
     notes: str | None = Field(default=None, max_length=500)
+
+
+class Split(StrictModel):
+    body_parts: list[BodyPart]
+    last_performed_on: date | None
+    log: str  # the last workout of this split in log format, to start from; empty if never logged
 
 
 class ExerciseProgress(StrictModel):
@@ -92,10 +137,42 @@ def parse_log(text: str) -> list[Exercise]:
     return exercises
 
 
+def format_log(exercises: list[Exercise]) -> str:
+    """The inverse of parse_log: consecutive identical sets are written once with xSETS."""
+    lines = []
+    for exercise in exercises:
+        groups: list[list] = []
+        for s in exercise.sets:
+            if groups and groups[-1][0] == s:
+                groups[-1][1] += 1
+            else:
+                groups.append([s, 1])
+        sets = ", ".join(f"{s.weight_kg:g}x{s.reps}" + (f"x{count}" if count > 1 else "") for s, count in groups)
+        lines.append(f"{exercise.name}: {sets}")
+    return "\n".join(lines)
+
+
+def _newest_first(workouts: list[Workout]) -> list[Workout]:
+    return sorted(workouts, key=lambda w: (w.performed_on, w.created_at), reverse=True)
+
+
+def summarize_splits(workouts: list[Workout]) -> dict[str, Split]:
+    """Splits keyed by label: the most recently trained first, then default splits
+    not yet logged. Each carries its last workout's log to start from."""
+    splits: dict[str, Split] = {}
+    for workout in _newest_first(workouts):
+        label = split_label(workout.body_parts)
+        if label not in splits:
+            splits[label] = Split(body_parts=workout.body_parts, last_performed_on=workout.performed_on, log=format_log(workout.exercises))
+    for parts in DEFAULT_SPLITS:
+        splits.setdefault(split_label(list(parts)), Split(body_parts=list(parts), last_performed_on=None, log=""))
+    return splits
+
+
 def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
     """Per exercise: sessions, last session's top weight and volume, the previous
     session's top weight, and the best top weight, over the workouts given."""
-    newest_first = sorted(workouts, key=lambda w: (w.performed_on, w.created_at), reverse=True)
+    newest_first = _newest_first(workouts)
     sessions: dict[str, list[tuple[Workout, list[WorkoutSet]]]] = {}
     for workout in newest_first:
         sets_by_key: dict[str, list[WorkoutSet]] = {}
