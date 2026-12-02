@@ -179,6 +179,32 @@ Investment research must distinguish verified financial data from model-generate
 - Do not give other agents direct access to CFO Firestore.
 - Do not migrate CFO data without a separately reviewed migration plan.
 
+#### Integration contract (v1)
+
+SELFMAX reads one endpoint from the CFO:
+
+```http
+GET /v1/selfmax/finance-summary
+Authorization: Bearer <Google-signed ID token>
+```
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | Contract version, currently `1` |
+| `current_balance` | Runway balance in ₹ |
+| `days_left` | Days left to the runway target |
+| `month` | Current month in IST, `YYYY-MM` |
+| `spending_by_category` | This month's bank-synced debits (ground truth, not voice intents), ₹ per category |
+| `spending_complete` | `false` if the CFO's recent-transactions window no longer covers the whole month; show totals as partial |
+| `pending_review_count` | Bank debits awaiting classification in the CFO |
+| `data_updated_at` | When the CFO's data last changed, or `null` |
+
+Individual transactions, payees, UPI IDs, and debts are never returned.
+
+**Authentication:** the SELFMAX Cloud Run service account requests a Google-signed ID token for the CFO's `SELFMAX_AUDIENCE`. The CFO verifies the signature, the audience, and that the token's verified email is `SELFMAX_SERVICE_ACCOUNT`. There is no shared secret to store or rotate. The CFO refuses all requests (`503`) until both values are configured, and it rejects its own dashboard token on this endpoint.
+
+**Failure handling:** the Finance adapter uses a short timeout and treats any error or non-`200` response as "Finance unavailable" for the dashboard, without affecting other modules.
+
 #### Existing cloud processing
 
 The CFO already sends Class C financial data to Gemini (`gemini-2.5-flash` by default) in three places (audited 2026-12-02):
@@ -832,6 +858,7 @@ Daily opens alone do not prove value. Measure whether SELFMAX improves decisions
 - Model provider: paid Gemini API.
 - Background jobs: Cloud Scheduler.
 - Budget: under ₹500/month for SELFMAX and the CFO together.
+- Finance integration: one read-only summary endpoint, authenticated with Google-signed ID tokens (see [Integration contract (v1)](#integration-contract-v1)).
 
 ### Still open
 
@@ -842,7 +869,6 @@ These decisions must be confirmed before the corresponding implementation stage:
 - Exact Gemini model for each task, after task-specific evaluation.
 - HealthKit integration approach and native iOS timing.
 - Data export, deletion, backup, and recovery procedures.
-- Finance API service-to-service authentication and allowed scopes.
 
 Do not treat a proposed technology in this README as already deployed or configured.
 
