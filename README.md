@@ -2,7 +2,7 @@
 
 A private, personal platform for improving financial, physical, personal, and professional outcomes. Body, Skin, and Growth are modules in this app; Finance is the separate [Personal CFO](https://github.com/sam0786-xyz/personal-cfo).
 
-The full plan, architecture, privacy rules, and roadmap are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The full plan, architecture, privacy rules, and roadmap are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Deployment steps are in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Layout
 

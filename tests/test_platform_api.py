@@ -4,14 +4,14 @@ from app.platform import config
 from tests.conftest import AUTH, TOKEN
 
 
-def test_healthz_is_public(client):
-    response = client.get("/healthz")
+def test_health_is_public(client):
+    response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "service": "selfmax"}
 
 
 def test_every_response_has_request_id_and_security_headers(client):
-    response = client.get("/healthz")
+    response = client.get("/health")
     assert len(response.headers["X-Request-ID"]) == 32
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"

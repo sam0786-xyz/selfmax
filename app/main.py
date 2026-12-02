@@ -68,8 +68,9 @@ async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     return _error(request, 500, "Internal error.")
 
 
-@app.get("/healthz")
-def healthz() -> dict:
+# Not /healthz: Cloud Run reserves paths ending in "z" and never routes them to the app.
+@app.get("/health")
+def health() -> dict:
     return {"status": "ok", "service": "selfmax"}
 
 
