@@ -188,3 +188,24 @@ def usage(logs: list[RoutineLog], today: date) -> dict[str, tuple[date, int]]:
             last, count = result.get(used.product_id, (log.logged_on, 0))
             result[used.product_id] = (max(last, log.logged_on), count + (1 if log.logged_on >= since else 0))
     return result
+
+
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def describe_routines(routines: Routines, products: list[Product]) -> dict:
+    """Active products' names, key ingredients and weekdays per routine, for a model prompt. No IDs or brands."""
+    active = {p.id: p for p in products if p.status == ProductStatus.ACTIVE}
+
+    def steps(routine: list[Step]) -> list[dict]:
+        return [
+            {
+                "product": active[s.product_id].name,
+                "ingredients": active[s.product_id].ingredients,
+                "days": [DAY_NAMES[d] for d in s.days] or "every day",
+            }
+            for s in routine
+            if s.product_id in active
+        ]
+
+    return {"morning": steps(routines.morning), "evening": steps(routines.evening)}

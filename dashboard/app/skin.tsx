@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-// Mirror ProductView, Routines, RoutineToday and SkinToday in app/skin/routines.py.
+// Mirror ProductView, Routines, RoutineToday and SkinToday in app/skin/routines.py, and Conflict and CheckDraft in app/skin/conflicts.py.
 type Routine = "morning" | "evening";
 type Product = {
   id: string;
@@ -23,13 +23,18 @@ type RoutineToday = {
   streak: number;
 };
 type SkinToday = { date: string; morning: RoutineToday; evening: RoutineToday };
+type Evidence = "moderate" | "limited";
+type Conflict = { rule: string; title: string; why: string; advice: string; evidence: Evidence; routine: Routine; products: string[]; days: number[] };
+type Check = { findings: { products: string[]; issue: string; suggestion: string; evidence: Evidence }[]; model: string };
 
 type Data =
   | { state: "loading" }
-  | { state: "ready"; today: SkinToday; products: Product[]; routines: Routines }
+  | { state: "ready"; today: SkinToday; products: Product[]; routines: Routines; conflicts: Conflict[] }
   | { state: "unavailable"; requestId?: string };
 
 const DAYS = ["M", "T", "W", "T", "F", "S", "S"]; // 0 = Monday, as the API counts
+const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const daysText = (days: number[]) => (days.length === 0 ? "every day" : days.map((d) => DAY_NAMES[d]).join(", "));
 const title = (routine: Routine) => (routine === "morning" ? "Morning" : "Evening");
 const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 
@@ -40,12 +45,12 @@ async function errorOf(response: Response): Promise<{ message?: string; request_
 async function loadSkin(): Promise<Data> {
   try {
     const responses = await Promise.all(
-      ["/v1/skin/today", "/v1/skin/products", "/v1/skin/routines"].map((url) => fetch(url, { credentials: "same-origin" })),
+      ["/v1/skin/today", "/v1/skin/products", "/v1/skin/routines", "/v1/skin/conflicts"].map((url) => fetch(url, { credentials: "same-origin" })),
     );
     const failed = responses.find((response) => !response.ok);
     if (failed) return { state: "unavailable", requestId: (await errorOf(failed)).request_id };
-    const [today, products, routines] = await Promise.all(responses.map((response) => response.json()));
-    return { state: "ready", today, products, routines };
+    const [today, products, routines, conflicts] = await Promise.all(responses.map((response) => response.json()));
+    return { state: "ready", today, products, routines, conflicts };
   } catch {
     return { state: "unavailable" };
   }
@@ -86,7 +91,7 @@ export function SkinCard() {
     );
   }
 
-  const { today, products, routines } = data;
+  const { today, products, routines, conflicts } = data;
   // Show the routine that is due next first: morning before 3 pm, evening after.
   const order: Routine[] = new Date().getHours() < 15 ? ["morning", "evening"] : ["evening", "morning"];
 
@@ -96,7 +101,7 @@ export function SkinCard() {
       {order.map((routine) => (
         <RoutineLog key={routine} date={today.date} today={today[routine]} hasSteps={routines[routine].length > 0} change={change} />
       ))}
-      <RoutineEditor products={products} routines={routines} change={change} />
+      <RoutineEditor products={products} routines={routines} conflicts={conflicts} change={change} />
       <Products products={products} change={change} />
       {error && <p className="error">{error}</p>}
     </section>
@@ -157,7 +162,17 @@ function RoutineLog({ date, today, hasSteps, change }: { date: string; today: Ro
   );
 }
 
-function RoutineEditor({ products, routines, change }: { products: Product[]; routines: Routines; change: Change }) {
+function RoutineEditor({
+  products,
+  routines,
+  conflicts,
+  change,
+}: {
+  products: Product[];
+  routines: Routines;
+  conflicts: Conflict[];
+  change: Change;
+}) {
   const [draft, setDraft] = useState<Routines>(routines);
   const saved = JSON.stringify(routines);
   useEffect(() => setDraft(JSON.parse(saved)), [saved]);
@@ -188,7 +203,11 @@ function RoutineEditor({ products, routines, change }: { products: Product[]; ro
 
   return (
     <details>
-      <summary>Routines</summary>
+      <summary>
+        Routines
+        {conflicts.length > 0 && <span className="muted small"> · {conflicts.length} possible conflict{conflicts.length > 1 ? "s" : ""}</span>}
+      </summary>
+      <Conflicts conflicts={conflicts} hasSteps={routines.morning.length + routines.evening.length > 0} />
       {(["morning", "evening"] as Routine[]).map((routine) => {
         const unused = active.filter((p) => !draft[routine].some((s) => s.product_id === p.id));
         return (
@@ -327,5 +346,63 @@ function Products({ products, change }: { products: Product[]; change: Change })
         <button type="submit">Add product</button>
       </form>
     </details>
+  );
+}
+
+function Conflicts({ conflicts, hasSteps }: { conflicts: Conflict[]; hasSteps: boolean }) {
+  const [check, setCheck] = useState<Check | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState("");
+
+  async function runCheck() {
+    setChecking(true);
+    setError("");
+    const response = await fetch("/v1/skin/routines/check", { method: "POST", credentials: "same-origin" }).catch(() => null);
+    if (response?.ok) setCheck(await response.json());
+    else setError((response && (await errorOf(response)).message) || "The check is unavailable right now.");
+    setChecking(false);
+  }
+
+  if (!hasSteps) return null;
+  return (
+    <div className="stack routine">
+      <span className="label">Possible conflicts</span>
+      {conflicts.length === 0 && <p className="muted small">None found by the fixed rules.</p>}
+      {conflicts.map((c) => (
+        <div key={`${c.rule}-${c.routine}-${c.products.join()}`} className="item">
+          <strong className="small">
+            {c.products.join(" + ")} · {c.routine}, {daysText(c.days)}
+          </strong>
+          <div className="small">
+            {c.title}: {c.why}
+          </div>
+          <div className="small">{c.advice}</div>
+          <div className="muted small">Evidence: {c.evidence}</div>
+        </div>
+      ))}
+      {check ? (
+        <>
+          <span className="label">Gemini check · {check.model}</span>
+          {check.findings.length === 0 && <p className="muted small">Nothing else stood out.</p>}
+          {check.findings.map((f, index) => (
+            <div key={index} className="item">
+              <strong className="small">{f.products.join(" + ")}</strong>
+              <div className="small">{f.issue}</div>
+              <div className="small">{f.suggestion}</div>
+              <div className="muted small">Evidence: {f.evidence}</div>
+            </div>
+          ))}
+        </>
+      ) : (
+        <>
+          <button type="button" className="secondary" disabled={checking} onClick={runCheck}>
+            {checking ? "Checking…" : "Check with Gemini"}
+          </button>
+          <span className="muted small">Sends your saved routines' product names, key ingredients and days to Gemini.</span>
+        </>
+      )}
+      {error && <p className="error">{error}</p>}
+      <p className="muted small">General cautions, not medical advice. If a dermatologist prescribed a combination, follow their advice.</p>
+    </div>
   );
 }

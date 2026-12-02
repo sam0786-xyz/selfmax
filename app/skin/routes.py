@@ -1,4 +1,4 @@
-"""Skin API: products, morning and evening routines, routine logs, and check-ins."""
+"""Skin API: products, morning and evening routines, ingredient conflicts, routine logs, and check-ins."""
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
@@ -8,8 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from app.platform import config, model
 from app.platform.auth import require_access
 from app.platform.schemas import Domain, Provenance
+from app.skin import conflicts as clashes
 from app.skin import observations as checkins
 from app.skin import routines as skin
+from app.skin.conflicts import CheckDraft, Conflict
 from app.skin.observations import Comparison, Observation, ObservationIn, SummaryDraft
 from app.skin.routines import (
     LoggedProduct,
@@ -121,6 +123,26 @@ def put_routines(body: Routines, store: SkinStore = Depends(get_skin_store)) -> 
         raise HTTPException(status_code=422, detail="Every step must be one of your products.")
     store.put_routines(body)
     return body
+
+
+@router.get("/conflicts")
+def get_conflicts(store: SkinStore = Depends(get_skin_store)) -> list[Conflict]:
+    """Possible ingredient conflicts in the saved routines, from fixed rules."""
+    return clashes.find(store.routines(), store.products())
+
+
+@router.post("/routines/check")
+def check_routines(store: SkinStore = Depends(get_skin_store)) -> CheckDraft:
+    """A Gemini check of the saved routines for conflicts the rules miss, on request. Not saved."""
+    routines, products = store.routines(), store.products()
+    if not any(skin.describe_routines(routines, products).values()):
+        raise HTTPException(status_code=422, detail="Add products to your routines first.")
+    try:
+        return clashes.check(routines, products, clashes.find(routines, products))
+    except model.ModelUnavailable as error:
+        if error.reason == "limit_reached":
+            raise HTTPException(status_code=429, detail="Today's check limit is reached. Try again tomorrow.")
+        raise HTTPException(status_code=503, detail="The check is unavailable right now.")
 
 
 # --- Today and logs ---

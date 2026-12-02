@@ -461,7 +461,7 @@ Skin check-ins the user records (an overall rating, cosmetic concerns such as ac
 | Processor | Allowed data | Conditions |
 |---|---|---|
 | Google Cloud (Cloud Run, Firestore, Cloud Scheduler) | A, B, C | Hosting and storage for SELFMAX and the CFO, in separate projects |
-| Gemini API, paid tier | A; B (meal descriptions for nutrition estimates, a goal's title, kind and milestone titles for next-step suggestions, and recent skin check-ins with routine product names and key ingredients for skin summaries, see [SELFMAX model calls](#selfmax-model-calls); meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
+| Gemini API, paid tier | A; B (meal descriptions for nutrition estimates, a goal's title, kind and milestone titles for next-step suggestions, recent skin check-ins with routine product names and key ingredients for skin summaries, and routine product names, key ingredients and weekdays for routine checks, see [SELFMAX model calls](#selfmax-model-calls); meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
 
 Storage and model processing are separate decisions: Google Cloud storing a record does not permit sending it to Gemini. Body and skin photographs are not sent to any model in the initial scope. A photo that is analysed but not stored has still left the device, so the provider's retention terms apply to it.
 
@@ -539,6 +539,7 @@ Every task is registered in `app/platform/model.py` with its data class and outp
 | `body.meal_estimate` | B | The meal description the user typed or dictated, nothing else | 1,024 |
 | `growth.next_steps` | B | One goal's title and kind, and the titles of its done and open milestones, only when the user taps "Suggest next steps". Due dates, other goals, and weekly plans are not sent | 1,024 |
 | `skin.summary` | B | Only when the user taps "Summarise": the last 28 skin check-ins (date, overall rating, concern levels, note, whether it was a reaction and the suspected product names), the current routines' product names, key ingredients and weekdays, and the computed comparisons. No photos (only whether some were taken is stored, and it is not sent), brands, or record IDs | 1,024 |
+| `skin.routine_check` | B | Only when the user taps "Check with Gemini": the current routines' product names, key ingredients and weekdays, and the conflicts the fixed rules already found. No brands, record IDs, check-ins, or photos. Findings naming a product not in the routines are dropped | 1,024 |
 | `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged | 1,024 |
 
 Limits are counted per UTC day and month in the `platform_model_usage` Firestore collection. A call is refused if the limit would be crossed at its worst case (one token per input character, every output token used):
@@ -652,6 +653,7 @@ The daily overview (`GET /v1/today`) asks each agent for recommendations every t
 | Growth | Overdue milestone | An open milestone is past its due date |
 | Growth | Stalled goal | An active goal has had no milestone finished for 14 days (counting from its creation); names the next open milestone |
 | Skin | Routine gap | A routine that has steps and has been logged before has not been logged for 3 days |
+| Skin | Ingredient conflict | Two products in the same routine, used on at least one shared weekday, match a fixed pair: a retinoid with an AHA, a BHA, or benzoyl peroxide (moderate evidence); vitamin C with an AHA, a BHA, or benzoyl peroxide, or an AHA with a BHA (limited evidence). Actives are matched by keyword in product names and key ingredients; a single product combining actives is not flagged |
 | Skin | Check-in | No skin check-in for 7 days, once the user has done one |
 | Skin | Repeated reaction | A product is suspected in 2 or more reactions within 30 days (high priority); suggests pausing it and seeing a dermatologist if a reaction is severe, spreads, or does not settle |
 | Finance | Spending pace | From day 5 of the month, bank debits so far per day would use up the balance at least 2 days before month-end |
@@ -831,6 +833,8 @@ First slice (done): goals of four kinds (career, learning, project, personal) wi
 First slice (done): products with key ingredients, ordered morning and evening routines whose steps can be limited to certain weekdays, a one-tap daily log with skipped steps (backfill up to 7 days), streaks, product usage, and the Skin rule in the daily overview. No model is called. Observations and photo links come in a later slice.
 
 Second slice (done): daily check-ins (overall 1–5, concern levels, a note, whether photos were taken in Apple Photos, and reactions with suspected products), comparisons of the last 4 weeks against the 4 before and of before against since starting each product (at least 3 check-ins each side; differences under 0.5 read as "about the same"), a Gemini summary on request, and the check-in and repeated-reaction rules. Comparisons describe what was recorded, not what caused it. Ingredient conflict checks come later.
+
+Third slice (done): ingredient conflict checks. Fixed rules flag the pairs in the rules table, with why, what to do, and the strength of evidence, in the Routines section and the daily overview; a Gemini check on request looks for other combinations the rules miss. These are general cautions, not a diagnosis. Ingredient explanations come later.
 
 - Create the Skin module.
 - Implement routines, products, and dated observations.
