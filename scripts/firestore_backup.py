@@ -107,12 +107,13 @@ def _counts(documents: dict[str, dict]) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
-def backup(project: str, out: Path) -> Path:
-    documents = dump(firestore.Client(project=project))
+def backup(project: str, out: Path, database: str = "(default)") -> Path:
+    documents = dump(firestore.Client(project=project, database=database))
     taken_at = datetime.now(UTC)
     payload = {"format": FORMAT, "project": project, "taken_at": taken_at.isoformat(), "documents": documents}
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = out / f"{project}-{taken_at:%Y%m%dT%H%M%SZ}.json.gz.enc"
+    name = project if database == "(default)" else f"{project}-{database}"
+    path = out / f"{name}-{taken_at:%Y%m%dT%H%M%SZ}.json.gz.enc"
     path.write_bytes(_openssl(["-salt"], gzip.compress(json.dumps(payload, sort_keys=True).encode())))
     path.chmod(0o600)
     print(f"{len(documents)} documents {_counts(documents)} -> {path}")

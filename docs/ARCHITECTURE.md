@@ -524,6 +524,27 @@ uv run python scripts/firestore_backup.py backup --project <CFO project>
 
 A restore writes into an empty database and then reads everything back and compares it with the backup. Restoration was tested on 2026-12-02 for both databases, each into a temporary database that was then deleted. The decrypted backup is also the data export.
 
+### Deleting data
+
+Single records (a meal, workout, product, check-in, goal, holding, and so on) are deleted in the dashboard. To delete a whole module's data, or everything:
+
+```bash
+uv run python scripts/delete_data.py --project selfmax-2027 --domain skin          # lists what would go
+uv run python scripts/delete_data.py --project selfmax-2027 --domain skin --yes    # backs up, deletes, checks
+uv run python scripts/delete_data.py --project selfmax-2027 --all --yes
+```
+
+A domain is `finance`, `body`, `skin`, or `growth`: its collections, plus its recommendations and their audit entries in the shared `platform_` collections. Model usage counts hold no personal data and are kept unless `--all` is used. SELFMAX's `finance` domain holds only the income plan, card settings, and holdings; the CFO's own data is deleted with `--all` on the CFO's project, and the bank emails stay in Gmail. Tested on 2026-12-02 on a restored copy of the SELFMAX database.
+
+Deleting from Firestore does not remove every copy at once:
+
+| Copy | Kept for | To remove sooner |
+|---|---|---|
+| The backup the script takes first, and older local backups | Until deleted | Delete the files in `~/selfmax-backups` |
+| Managed daily backups | 7 days | `gcloud firestore backups list --location us-central1 --project <project>`, then `gcloud firestore backups delete --backup <id> --location us-central1 --project <project>` (this removes every module's data in that backup) |
+| Cloud Logging | 30 days | Logs hold request URLs (with IDs, dates, and the text typed into the stock and fund search), status codes, and token counts, not record contents. Delete them sooner with `gcloud logging logs delete run.googleapis.com%2Frequests --project <project>` (and `run.googleapis.com%2Fstderr`), which removes all of that log |
+| Gemini API, paid tier | 55 days for abuse monitoring; 30 days for calls grounded with Google Search (product lookups), which cannot be turned off | Cannot be deleted on request; not used for training ([abuse monitoring](https://ai.google.dev/gemini-api/docs/usage-policies), [zero data retention](https://ai.google.dev/gemini-api/docs/zdr)) |
+
 ### Private cloud does not mean risk-free
 
 The data lives on Google Cloud. It can still be exposed through a leaked access token, a stolen phone or laptop with an active session, misconfigured security rules, weak Google account security, or malicious dependencies. Protect the Google account with strong two-factor authentication, keep Shortcut tokens rotatable, review security rules, and keep tested backups.
@@ -963,7 +984,6 @@ These decisions must be confirmed before the corresponding implementation stage:
 - Whether body or skin photographs ever need server-side analysis or storage, and if so, their storage, encryption, and retention.
 - Exact Gemini model for each task, after task-specific evaluation.
 - HealthKit integration approach and native iOS timing.
-- Data deletion procedure (export, backup, and recovery are under [Backups and recovery](#backups-and-recovery)).
 
 Do not treat a proposed technology in this README as already deployed or configured.
 
