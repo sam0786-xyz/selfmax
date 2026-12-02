@@ -14,3 +14,10 @@ wheels/
 .pytest_cache/
 .ruff_cache/
 .import_linter_cache/
+
+# Dashboard
+dashboard/node_modules/
+dashboard/.next/
+dashboard/out/
+dashboard/next-env.d.ts
+dashboard/*.tsbuildinfo

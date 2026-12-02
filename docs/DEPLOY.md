@@ -1,0 +1,88 @@
+# Deploying SELFMAX
+
+SELFMAX runs as one Cloud Run service, `selfmax`, in the `selfmax-2027` project, region `us-central1`.
+
+## Redeploy
+
+From the repository root:
+
+```bash
+gcloud run deploy selfmax --source . --region us-central1 --project selfmax-2027 \
+  --build-service-account projects/selfmax-2027/serviceAccounts/selfmax-build@selfmax-2027.iam.gserviceaccount.com
+```
+
+Environment variables, the secret, the service account, and the instance limits carry over from the previous revision.
+
+## One-time setup (already done)
+
+```bash
+P=selfmax-2027
+SA=selfmax-app@$P.iam.gserviceaccount.com     # runs the app; the CFO allow-lists this identity
+B=selfmax-build@$P.iam.gserviceaccount.com    # runs Cloud Build only
+CFO=https://personal-cfo-detwhadzaq-uc.a.run.app
+
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com --project $P
+
+gcloud iam service-accounts create selfmax-app --display-name "SELFMAX app" --project $P
+gcloud iam service-accounts create selfmax-build --display-name "SELFMAX Cloud Build" --project $P
+# The default build account (Compute Engine default) lacks permissions in new projects;
+# a dedicated build account gets only what building needs.
+gcloud projects add-iam-policy-binding $P --member serviceAccount:$B --role roles/run.builder
+gcloud projects add-iam-policy-binding $P --member serviceAccount:$B --role roles/serviceusage.serviceUsageConsumer
+
+# Access token: generated straight into Secret Manager, readable only by the app.
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets create selfmax-access-token --data-file=- --project $P
+gcloud secrets add-iam-policy-binding selfmax-access-token --member serviceAccount:$SA --role roles/secretmanager.secretAccessor --project $P
+
+gcloud run deploy selfmax --source . --region us-central1 --project $P \
+  --service-account $SA --build-service-account projects/$P/serviceAccounts/$B \
+  --allow-unauthenticated --min-instances 0 --max-instances 1 --memory 512Mi \
+  --set-env-vars CFO_BASE_URL=$CFO,CFO_AUDIENCE=$CFO/v1/selfmax \
+  --set-secrets SELFMAX_ACCESS_TOKEN=selfmax-access-token:latest
+```
+
+`--allow-unauthenticated` lets requests reach the app, which enforces the access token itself (as the CFO does).
+
+Image cleanup: keep the 3 newest images in the `cloud-run-source-deploy` repository (created by the first deploy) and delete older ones, so storage stays inside the free 0.5 GB. Keep rules take priority over delete rules.
+
+```bash
+cat > cleanup-policy.json <<'JSON'
+[
+  {"name": "keep-latest-3", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 3}},
+  {"name": "delete-older", "action": {"type": "Delete"}, "condition": {"tagState": "any"}}
+]
+JSON
+gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy --project $P --location us-central1 \
+  --policy cleanup-policy.json --no-dry-run
+```
+
+Rolling back further than the 3 newest images needs a rebuild from the matching commit.
+
+## Access token
+
+Read it when signing in on a new device:
+
+```bash
+gcloud secrets versions access latest --secret selfmax-access-token --project selfmax-2027
+```
+
+To rotate it, add a new version, then redeploy so the new revision picks it up:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add selfmax-access-token --data-file=- --project selfmax-2027
+```
+
+## Connecting the Personal CFO
+
+On the CFO's Cloud Run service, set:
+
+| Variable | Value |
+|---|---|
+| `SELFMAX_AUDIENCE` | `https://personal-cfo-detwhadzaq-uc.a.run.app/v1/selfmax` (must equal SELFMAX's `CFO_AUDIENCE`) |
+| `SELFMAX_SERVICE_ACCOUNT` | `selfmax-app@selfmax-2027.iam.gserviceaccount.com` |
+
+Until both are set and the CFO is deployed with `/v1/selfmax/finance-summary`, the dashboard shows Finance as unavailable.
+
+## Health check
+
+`GET /health`. Not `/healthz`: Cloud Run reserves paths ending in `z` and answers them itself with a 404.

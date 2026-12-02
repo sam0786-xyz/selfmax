@@ -858,13 +858,14 @@ Daily opens alone do not prove value. Measure whether SELFMAX improves decisions
 - Model provider: paid Gemini API.
 - Background jobs: Cloud Scheduler.
 - Budget: under ₹500/month for SELFMAX and the CFO together.
+- Sign-in: one private access token, exchanged for an httpOnly session cookie (the CFO's pattern); Shortcuts send it as a header. Firebase Authentication is deferred until there is a need for it.
+- Region: `us-central1`, the same as the CFO.
 - Finance integration: one read-only summary endpoint, authenticated with Google-signed ID tokens (see [Integration contract (v1)](#integration-contract-v1)).
 
 ### Still open
 
 These decisions must be confirmed before the corresponding implementation stage:
 
-- Dashboard sign-in. The leading option is Firebase Authentication with Google sign-in, restricted to the user's own account (free). Shortcuts use a private access token.
 - Whether body or skin photographs ever need server-side analysis or storage, and if so, their storage, encryption, and retention.
 - Exact Gemini model for each task, after task-specific evaluation.
 - HealthKit integration approach and native iOS timing.
