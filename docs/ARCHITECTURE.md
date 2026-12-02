@@ -171,6 +171,13 @@ The Finance Agent should remain independently maintainable. SELFMAX must integra
 
 Investment research must distinguish verified financial data from model-generated interpretation. Recommendations must include sources and data timestamps. Do not implement automated buy/sell execution in the initial scope. Personalised investment advice and any future service offered to others require an appropriate regulatory review.
 
+#### Kept in SELFMAX
+
+Two things the CFO does not track live in the SELFMAX `finance` module, which reads the CFO only through the summary endpoint and never writes to it:
+
+- **Income plan:** the monthly income sources the user enters (salary, family support, ...). The Finance card compares it with this month's CFO spending: income minus bank debits so far, and the savings rate.
+- **Investments:** a hand-kept snapshot of holdings (NSE stocks and ETFs by symbol, mutual funds by AMFI scheme code, fixed deposits), valued with official end-of-day prices: NSE's daily bhavcopy (closing prices) and AMFI's NAV file. Both are whole-market public files, downloaded as they are, so NSE and AMFI receive nothing about the user's holdings. A price the user enters is used when it is newer than the official one. Fixed deposit values are estimates from the rate (quarterly compounding). SELFMAX shows numbers only: no buy, hold, or sell verdicts, and no model is called.
+
 #### Integration rule
 
 - Preserve the existing CFO database and business logic.
@@ -409,7 +416,7 @@ Use domain ownership rather than one giant shared database.
 
 | Domain | Source of truth |
 |---|---|
-| Finance | Existing CFO Firestore and its existing application |
+| Finance | Existing CFO Firestore and its existing application, for transactions, balance, and budgets. SELFMAX's `finance` collections hold only what the CFO does not: the income plan (`finance_income`), investment holdings (`finance_holdings`), and the last official price of each held instrument (`finance_prices`) |
 | Body | `body` collections in the SELFMAX Firestore database |
 | Skin | `skin` collections in the SELFMAX Firestore database: products (`skin_products`), the morning and evening routines (`skin_routines`), one log per routine per day (`skin_logs`), one check-in per day (`skin_observations`), and Gemini ingredient explanations (`skin_ingredients`) |
 | Growth | `growth` collections in the SELFMAX Firestore database: goals with their milestones (`growth_goals`) and weekly priorities (`growth_weeks`) |
@@ -658,6 +665,7 @@ The daily overview (`GET /v1/today`) asks each agent for recommendations every t
 | Skin | Check-in | No skin check-in for 7 days, once the user has done one |
 | Skin | Repeated reaction | A product is suspected in 2 or more reactions within 30 days (high priority); suggests pausing it and seeing a dermatologist if a reaction is severe, spreads, or does not settle |
 | Finance | Spending pace | From day 5 of the month, bank debits so far per day would use up the balance at least 2 days before month-end |
+| Finance | Spending over income | From day 5 of the month, bank debits so far per day, over the whole month, would come to more than the income plan (at most once a week) |
 
 A recommendation's ID comes from a key naming the condition behind it, such as the first day of a low-protein run. A dismissed recommendation therefore stays dismissed while that condition lasts, and only a new condition raises a new one. A recommendation whose condition has cleared is not shown.
 

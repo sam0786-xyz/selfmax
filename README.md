@@ -11,7 +11,7 @@ app/
   main.py     # FastAPI app: request IDs, error format, routers, serves the dashboard
   today.py    # daily overview: asks each agent for recommendations, reports unavailable agents
   platform/   # shared schemas, config, access-token auth, Firestore client, call_model(), image cleaning, recommendations and decisions
-  finance/    # client for the Personal CFO's summary endpoint
+  finance/    # Personal CFO summary client, income plan, and investments (NSE and AMFI end-of-day prices)
   body/       # workouts (splits, log, progression) and meals (Gemini estimate from text or photo, you confirm, daily totals)
   skin/       # products, ingredient guide and explanations, routines, conflicts, daily log, streaks, check-ins, comparisons, Gemini summary
   growth/     # goals and milestones, weekly priorities, Gemini next-step suggestions on request

@@ -1,14 +1,42 @@
+"""Finance API: the CFO summary, the income plan, and investment holdings."""
+
 import logging
+import uuid
+from datetime import UTC, date, datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
-from app.finance import client
+from app.finance import client, investments, prices
+from app.finance import income as plan
 from app.finance.client import FinanceSummary, FinanceUnavailable
+from app.finance.income import Income, IncomeIn, IncomeView
+from app.finance.investments import HOLDING, Deposit, Fund, HoldingIn, Portfolio, Price, PriceCache, Stock, StockIn
+from app.finance.prices import PricesUnavailable
+from app.finance.store import FinanceStore, get_finance_store
+from app.platform import config
 from app.platform.auth import require_access
+from app.platform.schemas import Domain, Provenance, StrictModel
 
 logger = logging.getLogger("selfmax")
 
+RECORD_ID = r"^[0-9a-f]{32}$"
+
 router = APIRouter(prefix="/v1/finance", dependencies=[Depends(require_access)])
+
+
+def _now() -> datetime:
+    return datetime.now(config.LOCAL_TZ)
+
+
+def _record(**fields) -> dict:
+    return {
+        "domain": Domain.FINANCE,
+        "owner": config.OWNER,
+        "schema_version": investments.SCHEMA_VERSION,
+        "provenance": Provenance.USER_ENTERED,
+        "created_at": datetime.now(UTC),
+        **fields,
+    }
 
 
 @router.get("/summary", response_model=FinanceSummary)
@@ -18,3 +46,126 @@ async def finance_summary() -> FinanceSummary:
     except FinanceUnavailable as exc:
         logger.warning("Finance unavailable: %s", exc)
         raise HTTPException(status_code=503, detail="Finance is unavailable.")
+
+
+# --- Income and savings ---
+
+
+@router.get("/income")
+def get_income(store: FinanceStore = Depends(get_finance_store)) -> IncomeView:
+    return plan.view(store.income())
+
+
+@router.put("/income")
+def put_income(body: IncomeIn, store: FinanceStore = Depends(get_finance_store)) -> IncomeView:
+    sources = [s.model_copy(update={"name": s.name.strip()}) for s in body.sources]
+    income = Income(**_record(id="current", schema_version=plan.SCHEMA_VERSION, sources=sources))
+    store.put_income(income)
+    return plan.view(income)
+
+
+# --- Investments ---
+
+
+class Instrument(StrictModel):
+    code: str  # NSE symbol or AMFI scheme code
+    name: str
+    price: float
+    as_of: date
+
+
+def _current_prices(store: FinanceStore, holdings: list, now: datetime) -> dict[str, Price]:
+    """The last saved prices, updated from the official files where they can be downloaded."""
+    saved = store.prices()
+    known = dict(saved.prices) if saved else {}
+    wanted = {key for holding in holdings if (key := investments.market_key(holding))}
+    fresh = dict(known)
+    for source, load in (("nse", prices.stocks), ("amfi", prices.funds)):
+        keys = {key for key in wanted if key.startswith(f"{source}:")}
+        if not keys:
+            continue
+        try:
+            quotes = load(now)
+        except PricesUnavailable:
+            continue  # keep showing the last saved prices, with their dates
+        for key in keys:
+            quote = quotes.get(key.split(":", 1)[1])
+            if quote:
+                fresh[key] = Price(price=quote.price, as_of=quote.as_of, source=source)
+    if fresh != known:
+        store.put_prices(PriceCache(updated_at=now, prices=fresh))
+    return fresh
+
+
+@router.get("/portfolio")
+def get_portfolio(store: FinanceStore = Depends(get_finance_store)) -> Portfolio:
+    now = _now()
+    holdings = store.holdings()
+    return investments.portfolio(holdings, _current_prices(store, holdings, now), now.date())
+
+
+def _check_listed(body) -> None:
+    """Reject an unknown NSE symbol or AMFI scheme code, when the official file can be checked."""
+    try:
+        if isinstance(body, StockIn):
+            listed, what = body.symbol in prices.stocks(_now()), "an NSE symbol"
+        elif body.kind == investments.Kind.FUND:
+            listed, what = body.scheme_code in prices.funds(_now()), "an AMFI scheme code"
+        else:
+            return
+    except PricesUnavailable:
+        return  # cannot check now; a manual price still works
+    if not listed:
+        raise HTTPException(status_code=422, detail=f"That is not {what} with a recent price.")
+
+
+def _holding_or_404(store: FinanceStore, holding_id: str) -> Stock | Fund | Deposit:
+    holding = next((h for h in store.holdings() if h.id == holding_id), None)
+    if holding is None:
+        raise HTTPException(status_code=404, detail="Holding not found.")
+    return holding
+
+
+@router.post("/holdings", status_code=201)
+def create_holding(body: HoldingIn, store: FinanceStore = Depends(get_finance_store)) -> Stock | Fund | Deposit:
+    _check_listed(body)
+    holding = HOLDING.validate_python({**_record(id=uuid.uuid4().hex), **body.model_dump()})
+    store.put_holding(holding)
+    return holding
+
+
+@router.put("/holdings/{holding_id}")
+def replace_holding(
+    body: HoldingIn, holding_id: str = Path(pattern=RECORD_ID), store: FinanceStore = Depends(get_finance_store)
+) -> Stock | Fund | Deposit:
+    old = _holding_or_404(store, holding_id)
+    _check_listed(body)
+    holding = HOLDING.validate_python({**_record(id=old.id, created_at=old.created_at), **body.model_dump()})
+    store.put_holding(holding)
+    return holding
+
+
+@router.delete("/holdings/{holding_id}", status_code=204)
+def delete_holding(holding_id: str = Path(pattern=RECORD_ID), store: FinanceStore = Depends(get_finance_store)) -> None:
+    if not store.delete_holding(holding_id):
+        raise HTTPException(status_code=404, detail="Holding not found.")
+
+
+def _search(load, search, q: str) -> list[Instrument]:
+    try:
+        quotes = load(_now())
+    except PricesUnavailable:
+        raise HTTPException(status_code=503, detail="The official price list is unavailable right now.")
+    return [Instrument(code=code, name=quote.name, price=quote.price, as_of=quote.as_of) for code, quote in search(quotes, q)]
+
+
+@router.get("/stocks")
+def search_stocks(q: str = Query(min_length=1, max_length=40)) -> list[Instrument]:
+    """NSE stocks and ETFs by symbol or name."""
+    return _search(prices.stocks, prices.search_stocks, q)
+
+
+@router.get("/funds")
+def search_funds(q: str = Query(min_length=2, max_length=60)) -> list[Instrument]:
+    """Mutual fund schemes by name; each plan and option has its own scheme code."""
+    return _search(prices.funds, prices.search_funds, q)
