@@ -45,6 +45,7 @@ ALLOWED_ACTIONS: dict[Domain, set[ActionType]] = {
     Domain.BODY: {ActionType.REVIEW},
     Domain.FINANCE: {ActionType.REVIEW},
     Domain.GROWTH: {ActionType.REVIEW},
+    Domain.SKIN: {ActionType.REVIEW},
 }
 
 # A `review` asks the user to look at something; approving it acknowledges it.

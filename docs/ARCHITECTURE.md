@@ -411,7 +411,7 @@ Use domain ownership rather than one giant shared database.
 |---|---|
 | Finance | Existing CFO Firestore and its existing application |
 | Body | `body` collections in the SELFMAX Firestore database |
-| Skin | `skin` collections in the SELFMAX Firestore database |
+| Skin | `skin` collections in the SELFMAX Firestore database: products (`skin_products`), the morning and evening routines (`skin_routines`), and one log per routine per day (`skin_logs`) |
 | Growth | `growth` collections in the SELFMAX Firestore database: goals with their milestones (`growth_goals`) and weekly priorities (`growth_weeks`) |
 | Platform | `platform` collections: recommendations and their decisions (`platform_recommendations`), the decision audit trail (`platform_audit`), and model usage (`platform_model_usage`) |
 | Photographs | Private Apple Photos album on the user's devices; not uploaded in the initial scope |
@@ -648,6 +648,7 @@ The daily overview (`GET /v1/today`) asks each agent for recommendations every t
 | Growth | Weekly priorities | No priorities picked yet this week (weeks start Monday) while active goals have open milestones; names last week's unfinished priorities to carry over or drop |
 | Growth | Overdue milestone | An open milestone is past its due date |
 | Growth | Stalled goal | An active goal has had no milestone finished for 14 days (counting from its creation); names the next open milestone |
+| Skin | Routine gap | A routine that has steps and has been logged before has not been logged for 3 days |
 | Finance | Spending pace | From day 5 of the month, bank debits so far per day would use up the balance at least 2 days before month-end |
 
 A recommendation's ID comes from a key naming the condition behind it, such as the first day of a low-protein run. A dismissed recommendation therefore stays dismissed while that condition lasts, and only a new condition raises a new one. A recommendation whose condition has cleared is not shown.
@@ -821,6 +822,8 @@ First slice (done): goals of four kinds (career, learning, project, personal) wi
 **Exit criteria:** the agent helps complete measurable goals rather than generating plans without follow-through.
 
 ### Stage 5: Skin Agent
+
+First slice (done): products with key ingredients, ordered morning and evening routines whose steps can be limited to certain weekdays, a one-tap daily log with skipped steps (backfill up to 7 days), streaks, product usage, and the Skin rule in the daily overview. No model is called. Observations and photo links come in a later slice.
 
 - Create the Skin module.
 - Implement routines, products, and dated observations.

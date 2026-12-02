@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { BodyCard } from "./body";
 import { GrowthCard } from "./growth";
 import { MealsCard } from "./meals";
+import { SkinCard } from "./skin";
 import { TodayCard } from "./today";
 
 // Mirrors FinanceSummary in app/finance/client.py (CFO contract v1).
@@ -57,6 +58,7 @@ export default function Home() {
       {(finance.state === "ready" || finance.state === "unavailable") && <BodyCard />}
       {(finance.state === "ready" || finance.state === "unavailable") && <MealsCard />}
       {(finance.state === "ready" || finance.state === "unavailable") && <GrowthCard />}
+      {(finance.state === "ready" || finance.state === "unavailable") && <SkinCard />}
     </main>
   );
 }
