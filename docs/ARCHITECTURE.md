@@ -684,6 +684,8 @@ Start with straightforward HTTP APIs and a modular platform. Add background queu
 
 **Budget:** the total running cost of SELFMAX and the Personal CFO together is targeted at under **₹500/month**. This figure is unverified until Gemini usage is estimated in Stage 0 and measured in use.
 
+**Exception:** the CFO deliberately keeps one always-on instance (minimum instances 1, 1 vCPU, 512 MiB) so Action Button requests never wait for a cold start. Idle instance time is billed, so this alone likely takes total spend above ₹500/month; check the GCP billing report for the actual figure. The ₹500 target still applies to SELFMAX and model usage.
+
 ### Setup
 
 - **Two Google Cloud projects on one billing account:** the existing CFO project and a new SELFMAX project. Separate projects keep data and credentials apart.
@@ -857,7 +859,7 @@ Daily opens alone do not prove value. Measure whether SELFMAX improves decisions
 - Database: Firestore.
 - Model provider: paid Gemini API.
 - Background jobs: Cloud Scheduler.
-- Budget: under ₹500/month for SELFMAX and the CFO together.
+- Budget: under ₹500/month for SELFMAX and the CFO together, except the CFO's deliberately always-on instance (see [Hosting and cost](#hosting-and-cost)).
 - Sign-in: one private access token, exchanged for an httpOnly session cookie (the CFO's pattern); Shortcuts send it as a header. Firebase Authentication is deferred until there is a need for it.
 - Region: `us-central1`, the same as the CFO.
 - Finance integration: one read-only summary endpoint, authenticated with Google-signed ID tokens (see [Integration contract (v1)](#integration-contract-v1)).
