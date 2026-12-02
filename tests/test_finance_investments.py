@@ -52,7 +52,7 @@ BHAV = bhavcopy(
 
 def test_parse_amfi_keeps_navs_and_names_plan_and_option():
     funds = parse_amfi(AMFI)
-    assert funds["100001"] == Quote(name="Example Index Fund - Direct Plan - Growth", price=150.25, as_of=date(2026, 12, 1))
+    assert funds["100001"] == Quote(name="Example Index Fund - Direct Plan - Growth", price=150.25, as_of=date(2026, 12, 1), source="amfi")
     assert funds["100002"].price == 148.10
     assert "100003" not in funds  # N.A.
     assert funds["100004"].name == "Example Old Fund"
@@ -60,9 +60,34 @@ def test_parse_amfi_keeps_navs_and_names_plan_and_option():
 
 def test_parse_bhavcopy_prefers_the_normal_series():
     stocks = parse_bhavcopy(BHAV)
-    assert stocks["ALPHA"] == Quote(name="ALPHA INDUSTRIES LTD", price=100.50, as_of=date(2026, 12, 2))
+    assert stocks["ALPHA"] == Quote(name="ALPHA INDUSTRIES LTD", price=100.50, as_of=date(2026, 12, 2), source="nse")
     assert stocks["BETAGOLD"].price == 52.00
     assert "GSEC30" not in stocks
+
+
+BSE = (
+    BHAV_HEADER + "\n"
+    "2026-12-02,2026-12-02,CM,BSE,STK,500001,INE000A01011,ALPHA,A,ALPHA INDUSTRIES LTD.,101,100.40,100\n"
+    "2026-12-02,2026-12-02,CM,BSE,STK,500002,INE000A01029,BETAGOLD,E,Beta Gold ETF,50,52.05,51\n"
+).encode()
+
+
+def test_parse_bse_bhavcopy_takes_every_row():
+    stocks = parse_bhavcopy(BSE)
+    assert stocks["ALPHA"] == Quote(name="ALPHA INDUSTRIES LTD.", price=100.40, as_of=date(2026, 12, 2), source="bse")
+    assert stocks["BETAGOLD"].price == 52.05
+
+
+def test_stocks_fall_back_to_bse_when_nse_refuses(monkeypatch):
+    def download(url):
+        if "nseindia" in url:
+            raise PricesUnavailable("HTTPStatusError 403")
+        return BSE if "20261201" in url else None
+
+    monkeypatch.setattr(prices, "download", download)
+    monkeypatch.setattr(prices, "_kept", {})
+    quote = prices.stocks(NOW)["ALPHA"]
+    assert (quote.price, quote.source) == (100.40, "bse")
 
 
 def test_search_funds_needs_every_word_and_a_recent_nav():
