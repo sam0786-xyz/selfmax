@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { BodyCard } from "./body";
 import { MealsCard } from "./meals";
+import { TodayCard } from "./today";
 
 // Mirrors FinanceSummary in app/finance/client.py (CFO contract v1).
 type FinanceSummary = {
@@ -50,6 +51,7 @@ export default function Home() {
       <h1>SELFMAX</h1>
       {finance.state === "loading" && <p className="muted">Loading…</p>}
       {finance.state === "signed-out" && <SignIn onSignedIn={refresh} />}
+      {(finance.state === "ready" || finance.state === "unavailable") && <TodayCard />}
       {(finance.state === "ready" || finance.state === "unavailable") && <FinanceCard finance={finance} />}
       {(finance.state === "ready" || finance.state === "unavailable") && <BodyCard />}
       {(finance.state === "ready" || finance.state === "unavailable") && <MealsCard />}

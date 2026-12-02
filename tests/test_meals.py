@@ -171,3 +171,31 @@ def test_daily_totals_keeps_the_most_recent_days():
 
 def test_meal_prompt_is_registered_as_personal_data():
     assert model.TASKS[meals.TASK].data_class == model.DataClass.PERSONAL
+
+
+class TestTargets:
+    @pytest.fixture
+    def targets(self, client):
+        from app.body.store import get_targets_store
+
+        class Memory:
+            value = None
+
+            def get(self):
+                return self.value or meals.Targets()
+
+            def set(self, targets):
+                self.value = targets
+
+        memory = Memory()
+        client.app.dependency_overrides[get_targets_store] = lambda: memory
+        yield memory
+        client.app.dependency_overrides.clear()
+
+    def test_unset_then_set(self, client, targets):
+        assert client.get("/v1/body/targets", headers=AUTH).json() == {"calories_kcal": None, "protein_g": None}
+        assert client.put("/v1/body/targets", headers=AUTH, json={"calories_kcal": 2200, "protein_g": 140}).status_code == 200
+        assert client.get("/v1/body/targets", headers=AUTH).json() == {"calories_kcal": 2200, "protein_g": 140}
+
+    def test_out_of_range(self, client, targets):
+        assert client.put("/v1/body/targets", headers=AUTH, json={"protein_g": 5000}).status_code == 422

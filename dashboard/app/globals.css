@@ -256,3 +256,37 @@ label.button {
 label.button.disabled {
   opacity: 0.6;
 }
+
+.rec {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.rec.high strong {
+  color: var(--error);
+}
+
+.rec p {
+  margin: 0;
+}
+
+.rec details summary {
+  padding: 0.2rem 0;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+}
+
+button.secondary {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+}

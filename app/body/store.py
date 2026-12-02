@@ -3,13 +3,14 @@ collections; no other module reads or writes them."""
 
 from google.cloud import firestore as fs
 
-from app.body.meals import Meal
+from app.body.meals import Meal, Targets
 from app.body.workouts import Workout
 from app.platform import firestore
 from app.platform.schemas import Record
 
 WORKOUTS = "body_workouts"
 MEALS = "body_meals"
+SETTINGS = "body_settings"
 
 
 class DatedStore[R: Record]:
@@ -43,3 +44,19 @@ def get_store() -> DatedStore[Workout]:
 
 def get_meal_store() -> DatedStore[Meal]:
     return DatedStore(MEALS, Meal, "eaten_on")
+
+
+class TargetsStore:
+    def _ref(self):
+        return firestore.client().collection(SETTINGS).document("targets")
+
+    def get(self) -> Targets:
+        snapshot = self._ref().get()
+        return Targets.model_validate(snapshot.to_dict()) if snapshot.exists else Targets()
+
+    def set(self, targets: Targets) -> None:
+        self._ref().set(targets.model_dump(mode="json"))
+
+
+def get_targets_store() -> TargetsStore:
+    return TargetsStore()

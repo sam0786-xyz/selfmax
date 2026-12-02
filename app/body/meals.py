@@ -89,6 +89,13 @@ class Meal(Record):
     items: list[MealItem] = Field(min_length=1, max_length=20)
 
 
+class Targets(StrictModel):
+    """Daily nutrition targets, set by the user. Unset targets are not checked."""
+
+    calories_kcal: float | None = Field(default=None, ge=500, le=10000)
+    protein_g: float | None = Field(default=None, ge=10, le=500)
+
+
 class DayTotals(StrictModel):
     eaten_on: date
     meals: int

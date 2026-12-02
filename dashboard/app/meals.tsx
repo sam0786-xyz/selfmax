@@ -7,6 +7,7 @@ type MealItem = { name: string; portion: string; calories_kcal: number; protein_
 type MealDraft = { description: string; items: MealItem[]; model: string };
 type Meal = { id: string; eaten_on: string; description: string; items: MealItem[]; provenance: string };
 type DayTotals = { eaten_on: string; meals: number; calories_kcal: number; protein_g: number; carbs_g: number; fat_g: number };
+type Targets = { calories_kcal: number | null; protein_g: number | null };
 
 const NUMBERS = [
   ["calories_kcal", "kcal"],
@@ -22,7 +23,7 @@ type Editing = { description: string; model: string | null; fromPhoto: boolean; 
 
 type Data =
   | { state: "loading" }
-  | { state: "ready"; meals: Meal[]; days: DayTotals[] }
+  | { state: "ready"; meals: Meal[]; days: DayTotals[]; targets: Targets }
   | { state: "unavailable"; requestId?: string };
 
 async function errorOf(response: Response): Promise<{ message?: string; request_id?: string }> {
@@ -31,11 +32,13 @@ async function errorOf(response: Response): Promise<{ message?: string; request_
 
 async function loadMeals(): Promise<Data> {
   try {
-    const responses = await Promise.all(["/v1/body/meals", "/v1/body/meals/days"].map((url) => fetch(url, { credentials: "same-origin" })));
+    const responses = await Promise.all(
+      ["/v1/body/meals", "/v1/body/meals/days", "/v1/body/targets"].map((url) => fetch(url, { credentials: "same-origin" })),
+    );
     const failed = responses.find((response) => !response.ok);
     if (failed) return { state: "unavailable", requestId: (await errorOf(failed)).request_id };
-    const [meals, days] = await Promise.all(responses.map((response) => response.json()));
-    return { state: "ready", meals, days };
+    const [meals, days, targets] = await Promise.all(responses.map((response) => response.json()));
+    return { state: "ready", meals, days, targets };
   } catch {
     return { state: "unavailable" };
   }
@@ -101,6 +104,7 @@ export function MealsCard() {
   }
 
   const todayTotals = data.state === "ready" ? data.days.find((day) => day.eaten_on === today()) : undefined;
+  const targets = data.state === "ready" ? data.targets : { calories_kcal: null, protein_g: null };
 
   return (
     <section className="card">
@@ -118,11 +122,17 @@ export function MealsCard() {
             <div className="stats four">
               <div>
                 <span className="label">Today kcal</span>
-                <span className="value">{round(todayTotals.calories_kcal)}</span>
+                <span className="value">
+                  {round(todayTotals.calories_kcal)}
+                  {targets.calories_kcal && <span className="muted small"> / {round(targets.calories_kcal)}</span>}
+                </span>
               </div>
               <div>
                 <span className="label">Protein</span>
-                <span className="value">{round(todayTotals.protein_g)} g</span>
+                <span className="value">
+                  {round(todayTotals.protein_g)}
+                  {targets.protein_g ? <span className="muted small"> / {round(targets.protein_g)}</span> : null} g
+                </span>
               </div>
               <div>
                 <span className="label">Carbs</span>
@@ -152,6 +162,7 @@ export function MealsCard() {
               </ul>
             </details>
           )}
+          <TargetsForm targets={data.targets} onSaved={refresh} />
           {data.meals.length > 0 && (
             <details>
               <summary>History</summary>
@@ -350,5 +361,48 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
       </button>
       {error && <p className="error">{error}</p>}
     </form>
+  );
+}
+
+function TargetsForm({ targets, onSaved }: { targets: Targets; onSaved: () => void }) {
+  const [calories, setCalories] = useState(targets.calories_kcal?.toString() ?? "");
+  const [protein, setProtein] = useState(targets.protein_g?.toString() ?? "");
+  const [message, setMessage] = useState("");
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    const response = await fetch("/v1/body/targets", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ calories_kcal: calories ? Number(calories) : null, protein_g: protein ? Number(protein) : null }),
+    }).catch(() => null);
+    if (response?.ok) {
+      setMessage("Saved.");
+      onSaved();
+    } else {
+      setMessage(response?.status === 422 ? "Calories must be 500-10,000 and protein 10-500 g." : "Could not save the targets.");
+    }
+  }
+
+  return (
+    <details>
+      <summary>Daily targets</summary>
+      <form className="stack" onSubmit={save}>
+        <div className="row even">
+          <label>
+            <span className="label">Calories (kcal)</span>
+            <input inputMode="numeric" value={calories} placeholder="Not set" onChange={(e) => setCalories(e.target.value)} />
+          </label>
+          <label>
+            <span className="label">Protein (g)</span>
+            <input inputMode="numeric" value={protein} placeholder="Not set" onChange={(e) => setProtein(e.target.value)} />
+          </label>
+        </div>
+        <p className="muted small">Today flags 3 logged days in a row under the protein target, or more than 10% over the calorie target.</p>
+        <button type="submit">Save targets</button>
+        {message && <p className="muted small">{message}</p>}
+      </form>
+    </details>
   );
 }
