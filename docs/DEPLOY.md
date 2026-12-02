@@ -58,7 +58,24 @@ gcloud run services update selfmax --region us-central1 --project $P --update-se
 
 `--allow-unauthenticated` lets requests reach the app, which enforces the access token itself (as the CFO does).
 
-Only the app's service account reads or writes Firestore. `selfmax-2027` is not a Firebase project, so there is no client SDK path to the database; if Firebase is ever added, deploy security rules that deny all client access first.
+Only the app's service account reads or writes Firestore. `selfmax-2027` is not a Firebase project, so there is no client SDK path to the database; the rules in `firestore.rules` deny all client access anyway, in case Firebase is ever added. To publish them after a change:
+
+```bash
+TOK=$(gcloud auth print-access-token)
+RS=$(python3 -c "import json;print(json.dumps({'source':{'files':[{'name':'firestore.rules','content':open('firestore.rules').read()}]}}))" |
+  curl -s -H "Authorization: Bearer $TOK" -H "x-goog-user-project: $P" -H "content-type: application/json" -d @- \
+  https://firebaserules.googleapis.com/v1/projects/$P/rulesets | python3 -c "import json,sys;print(json.load(sys.stdin)['name'])")
+curl -s -X PATCH -H "Authorization: Bearer $TOK" -H "x-goog-user-project: $P" -H "content-type: application/json" \
+  -d "{\"release\":{\"name\":\"projects/$P/releases/cloud.firestore\",\"rulesetName\":\"$RS\"}}" \
+  https://firebaserules.googleapis.com/v1/projects/$P/releases/cloud.firestore
+unset TOK
+```
+
+Backups: a managed daily backup kept 7 days (see [Backups and recovery](ARCHITECTURE.md#backups-and-recovery) for the encrypted local ones):
+
+```bash
+gcloud firestore backups schedules create --database="(default)" --recurrence=daily --retention=7d --project $P
+```
 
 Image cleanup: keep the 3 newest images in the `cloud-run-source-deploy` repository (created by the first deploy) and delete older ones, so storage stays inside the free 0.5 GB. Keep rules take priority over delete rules.
 
@@ -73,7 +90,12 @@ gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy --pro
   --policy cleanup-policy.json --no-dry-run
 ```
 
-Rolling back further than the 3 newest images needs a rebuild from the matching commit.
+Rolling back further than the 3 newest images needs a rebuild from the matching commit. Uploaded sources are deleted after 7 days:
+
+```bash
+echo '{"rule": [{"action": {"type": "Delete"}, "condition": {"age": 7}}]}' > lifecycle.json
+gcloud storage buckets update gs://run-sources-$P-us-central1 --lifecycle-file=lifecycle.json
+```
 
 ## Access token
 

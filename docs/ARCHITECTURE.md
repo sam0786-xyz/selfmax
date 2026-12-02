@@ -210,6 +210,8 @@ Authorization: Bearer <Google-signed ID token>
 
 Individual transactions, payees, UPI IDs, and debts are never returned.
 
+**Compatibility:** adding an optional field is allowed within v1. SELFMAX ignores fields it does not know, so the CFO can be deployed first, and logs their names (never their values) so a field that should not be sent is noticed. Removing or changing a field needs a new `schema_version`.
+
 **Authentication:** the SELFMAX Cloud Run service account requests a Google-signed ID token for the CFO's `SELFMAX_AUDIENCE`. The CFO verifies the signature, the audience, and that the token's verified email is `SELFMAX_SERVICE_ACCOUNT`. There is no shared secret to store or rotate. The CFO refuses all requests (`503`) until both values are configured, and it rejects its own dashboard token on this endpoint.
 
 **Failure handling:** the Finance adapter uses a short timeout and treats any error or non-`200` response as "Finance unavailable" for the dashboard, without affecting other modules.
@@ -482,7 +484,7 @@ Adding a processor or widening what it may receive requires updating this table 
 - Keep secrets in server-side secret management or protected environment configuration.
 - Use authenticated user requests and scoped service-to-service credentials.
 - Enforce authorisation at every endpoint and for every object.
-- Deny all direct client access in Firestore security rules; only the app's service account may read or write.
+- Deny all direct client access in Firestore security rules; only the app's service account may read or write. SELFMAX's rules are in `firestore.rules` and published to the `(default)` database.
 - Use TLS for network traffic.
 - Rely on Google-managed encryption at rest, and encrypt any exports or local backups.
 - Consider application-level encryption for particularly sensitive fields.
@@ -490,7 +492,7 @@ Adding a processor or widening what it may receive requires updating this table 
 - If images are ever stored, use private storage and short-lived signed URLs.
 - Strip unnecessary EXIF metadata, especially location metadata, from uploaded photographs.
 - Maintain data export and deletion workflows.
-- Back up Firestore data regularly to a location outside the primary project (for example, a script that downloads it to an encrypted local drive) and test restoration.
+- Back up Firestore data regularly to a location outside the primary project and test restoration (see [Backups and recovery](#backups-and-recovery)).
 - Maintain an audit trail for access to sensitive records and execution of actions.
 - Treat uploaded documents, images, and model outputs as untrusted input.
 - Restrict agent tools to narrowly scoped operations.
@@ -507,6 +509,20 @@ A provider's no-training policy does not automatically mean zero retention or ze
 - Which models and API features are eligible for those controls.
 
 Do not send personal or sensitive information to any free-tier inference service: free tiers may use inputs to improve the provider's products.
+
+### Backups and recovery
+
+Both databases (SELFMAX and the CFO) are backed up in two ways:
+
+- **Managed daily backups**, kept 7 days, in each project. They protect against a bad migration or an accidental delete; a backup restores into a new database (`gcloud firestore databases restore`). Both `(default)` databases also have delete protection on.
+- **Encrypted local backups** with `scripts/firestore_backup.py`, which protect against losing a Google Cloud project or account. The file holds every document as JSON, encrypted with a random key kept in the macOS Keychain (`selfmax-backup`), and is written to `~/selfmax-backups`, outside the iCloud-synced Desktop and Documents folders. Keep a copy of the key in a password manager. Take one at least monthly and before any migration:
+
+```bash
+uv run python scripts/firestore_backup.py backup --project selfmax-2027
+uv run python scripts/firestore_backup.py backup --project <CFO project>
+```
+
+A restore writes into an empty database and then reads everything back and compares it with the backup. Restoration was tested on 2026-12-02 for both databases, each into a temporary database that was then deleted. The decrypted backup is also the data export.
 
 ### Private cloud does not mean risk-free
 
@@ -745,7 +761,7 @@ Start with straightforward HTTP APIs and a modular platform. Add background queu
 
 **Budget:** the total running cost of SELFMAX and the Personal CFO together is targeted at under **₹500/month**. This figure is unverified until Gemini usage is estimated in Stage 0 and measured in use.
 
-**Exception:** the CFO deliberately keeps one always-on instance (minimum instances 1, 1 vCPU, 512 MiB) so Action Button requests never wait for a cold start. Idle instance time is billed, so this alone likely takes total spend above ₹500/month; check the GCP billing report for the actual figure. The ₹500 target still applies to SELFMAX and model usage.
+**Exception:** the CFO deliberately keeps one always-on instance (minimum instances 1, maximum 2, 1 vCPU, 512 MiB; it runs as its own service account, `personal-cfo-run`, with only Firestore and its own secrets) so Action Button requests never wait for a cold start. Idle instance time is billed, so this alone likely takes total spend above ₹500/month; check the GCP billing report for the actual figure. The ₹500 target still applies to SELFMAX and model usage.
 
 ### Setup
 
@@ -942,7 +958,7 @@ These decisions must be confirmed before the corresponding implementation stage:
 - Whether body or skin photographs ever need server-side analysis or storage, and if so, their storage, encryption, and retention.
 - Exact Gemini model for each task, after task-specific evaluation.
 - HealthKit integration approach and native iOS timing.
-- Data export, deletion, backup, and recovery procedures.
+- Data deletion procedure (export, backup, and recovery are under [Backups and recovery](#backups-and-recovery)).
 
 Do not treat a proposed technology in this README as already deployed or configured.
 
