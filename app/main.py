@@ -1,0 +1,80 @@
+"""SELFMAX application entrypoint: middleware, error format, routers, dashboard."""
+
+import logging
+import time
+import uuid
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException
+
+from app.finance import routes as finance_routes
+from app.platform import auth
+from app.platform.schemas import ErrorResponse
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("selfmax")
+
+DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "dashboard" / "out"
+
+app = FastAPI(title="SELFMAX", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):
+    """Assign a request ID, add security headers, and log request metadata only:
+    never bodies, query strings, headers, or cookies."""
+    request.state.request_id = uuid.uuid4().hex
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    logger.info(
+        "%s %s %s %.0fms request_id=%s",
+        request.method, request.url.path, response.status_code, elapsed_ms, request.state.request_id,
+    )
+    response.headers["X-Request-ID"] = request.state.request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    if response.headers.get("content-type", "").startswith("text/html"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+def _error(request: Request, status_code: int, message: str) -> JSONResponse:
+    body = ErrorResponse(code=f"http_{status_code}", message=message, request_id=request.state.request_id)
+    return JSONResponse(status_code=status_code, content=body.model_dump())
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
+    return _error(request, exc.status_code, str(exc.detail))
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # Field locations only: the rejected values could be sensitive.
+    fields = ", ".join(".".join(str(part) for part in error["loc"]) for error in exc.errors())
+    return _error(request, 422, f"Invalid request: {fields}")
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    logger.error("Unhandled %s request_id=%s", type(exc).__name__, request.state.request_id)
+    return _error(request, 500, "Internal error.")
+
+
+@app.get("/healthz")
+def healthz() -> dict:
+    return {"status": "ok", "service": "selfmax"}
+
+
+app.include_router(auth.router)
+app.include_router(finance_routes.router)
+
+if DASHBOARD_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=DASHBOARD_DIR, html=True), name="dashboard")
