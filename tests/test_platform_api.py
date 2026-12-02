@@ -58,3 +58,14 @@ class TestAccess:
         response = client.post("/auth/session", json={"token": {"secret": "value-123"}})
         assert response.status_code == 422
         assert "value-123" not in response.text
+
+
+def test_fonts_have_a_font_type(monkeypatch):
+    import mimetypes
+
+    from app import main
+
+    monkeypatch.setattr(mimetypes, "_db", mimetypes.MimeTypes())  # built-in table only, as in the container
+    assert mimetypes.guess_type("font.woff2")[0] is None
+    main.register_static_types()
+    assert mimetypes.guess_type("font.woff2")[0] == "font/woff2"

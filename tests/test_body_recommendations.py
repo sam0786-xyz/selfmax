@@ -41,7 +41,9 @@ class TestTrainingBalance:
             workout(16, CHEST, "Bench: 60x8"), workout(2, CHEST, "Bench: 60x8"),
             workout(12, BACK, "Row: 50x8"), workout(1, BACK, "Row: 50x8"),
         ]
-        assert titles(propose(workouts, [], NO_TARGETS, TODAY, NOW)) == ["Shoulders + Legs: not trained for 9 days"]
+        (rec,) = propose(workouts, [], NO_TARGETS, TODAY, NOW)
+        assert rec.title == "Shoulders + Legs: not trained for 9 days"
+        assert rec.summary.startswith("Your last Shoulders + Legs workout was on 11 Dec.")
 
     def test_one_off_combination_is_ignored(self):
         workouts = [workout(30, ["back", "biceps", "core"], "Row: 45x8"), workout(3, BACK, "Row: 47.5x8"), workout(1, BACK, "Row: 50x8")]
@@ -49,7 +51,11 @@ class TestTrainingBalance:
 
     def test_no_workouts_at_all_is_one_recommendation(self):
         workouts = [workout(10, LEGS, "Squat: 100x5"), workout(12, CHEST, "Bench: 60x8"), workout(20, LEGS, "Squat: 100x5")]
-        assert titles(propose(workouts, [], NO_TARGETS, TODAY, NOW)) == ["No workouts logged for 10 days"]
+        (rec,) = propose(workouts, [], NO_TARGETS, TODAY, NOW)
+        assert rec.title == "No workouts logged for 10 days"
+        assert (rec.summary, rec.rationale) == (
+            "Your last workout was Shoulders + Legs on 10 Dec.", "No workout has been logged since 10 Dec."
+        )
 
     def test_key_follows_the_last_session(self):
         workouts = [workout(20, LEGS, "Squat: 100x5"), workout(9, LEGS, "Squat: 100x5"), workout(1, BACK, "Row: 50x8")]
@@ -65,7 +71,7 @@ class TestProgressionStall:
         (stall,) = propose(workouts, [], NO_TARGETS, TODAY, NOW)
         assert stall.title == "Bench press: 62.5 kg for 3 sessions"
         assert "62.5x6, 62.5x6, 62.5x6" in stall.rationale
-        assert len(stall.evidence) == 3
+        assert [e.description for e in stall.evidence] == [f"{d} Dec: top set 62.5x6" for d in (19, 16, 12)]
 
     def test_more_reps_at_the_same_weight_is_progress(self):
         workouts = [workout(8, CHEST, "Bench: 62.5x6"), workout(4, CHEST, "Bench: 62.5x7"), workout(1, CHEST, "Bench: 62.5x8")]
