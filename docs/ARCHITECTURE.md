@@ -413,7 +413,7 @@ Use domain ownership rather than one giant shared database.
 | Body | `body` collections in the SELFMAX Firestore database |
 | Skin | `skin` collections in the SELFMAX Firestore database |
 | Growth | `growth` collections in the SELFMAX Firestore database |
-| Platform | `platform` collections: identity references, permissions, recommendations, action metadata, and integration metadata |
+| Platform | `platform` collections: recommendations and their decisions (`platform_recommendations`), the decision audit trail (`platform_audit`), and model usage (`platform_model_usage`) |
 | Photographs | Private Apple Photos album on the user's devices; not uploaded in the initial scope |
 
 New domains use **Firestore**, the same technology as the CFO, in a separate Google Cloud project from the CFO's. That leaves one database technology to learn, secure, and back up, and it stays within the free tier at personal scale. Historical analytics at this scale can be done in application code; revisit the database choice only if queries become a real limitation.
@@ -634,6 +634,24 @@ How the user responds to a recommendation:
 
 The action executor must validate the user, agent, action type, resource ownership, and permissions. Consequential actions require explicit user approval. An LLM must never be able to bypass these checks.
 
+### Implemented rules (Stage 3)
+
+The daily overview (`GET /v1/today`) asks each agent for recommendations every time it loads. Each agent is asked separately with a timeout, so an agent that fails is reported as unavailable and the rest still show. All rules are deterministic code over the user's own records; no model is called. Every recommendation proposes a `review`; approving one ("Done") acknowledges it.
+
+| Agent | Rule | Raised when |
+|---|---|---|
+| Body | Training balance | A split trained at least twice has not been trained for 7 days (or nothing at all for 7 days) |
+| Body | Progression stall | An exercise done in the last 14 days has the same top weight for 3 sessions in a row without more reps |
+| Body | Nutrition | 3 logged days in a row, ending yesterday, under the protein target or more than 10% over the calorie target (targets are optional, set in the Meals card) |
+| Finance | Review | The CFO has bank transactions marked for review |
+| Finance | Spending pace | From day 5 of the month, bank debits so far per day would use up the balance at least 2 days before month-end |
+
+A recommendation's ID comes from a key naming the condition behind it, such as the first day of a low-protein run. A dismissed recommendation therefore stays dismissed while that condition lasts, and only a new condition raises a new one. A recommendation whose condition has cleared is not shown.
+
+Approval runs an action only if the recommendation's owner is the user, its agent may propose that action type (`ALLOWED_ACTIONS` in `app/platform/recommendations.py`), and the type has an executor. Every decision, including a refused approval, is written to the `platform_audit` collection with the request ID, holding IDs and types only. The platform layer may not import any domain module; import-linter enforces this.
+
+Notifications are deferred: recommendations appear only in the dashboard. Notification limits and quiet hours will be built with the first push channel.
+
 ### Recommendation quality
 
 Track whether recommendations are viewed, accepted, edited, dismissed, snoozed, completed, and rated useful. Use this feedback to reduce repetitive or low-value recommendations.
@@ -782,7 +800,7 @@ Keep this stage deliberately thin: sign-in, routing, and one Finance summary car
 - Add structured recommendations.
 - Add approve, edit, dismiss, and snooze decisions.
 - Add permission checks and action audit records.
-- Add notification limits and quiet hours.
+- Add notification limits and quiet hours (deferred until a push channel exists; recommendations are dashboard-only for now).
 - Handle unavailable agents gracefully.
 
 **Exit criteria:** the user has a useful daily overview and can safely manage recommendations.

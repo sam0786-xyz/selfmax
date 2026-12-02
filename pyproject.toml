@@ -45,3 +45,10 @@ modules = [
     "app.skin",
     "app.growth",
 ]
+
+# The platform layer is shared by every module, so it must not depend on any of them.
+[[tool.importlinter.contracts]]
+name = "Platform does not import domain modules"
+type = "forbidden"
+source_modules = ["app.platform"]
+forbidden_modules = ["app.finance", "app.body", "app.skin", "app.growth", "app.today"]

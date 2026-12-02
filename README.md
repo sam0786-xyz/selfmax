@@ -9,7 +9,8 @@ The full plan, architecture, privacy rules, and roadmap are in [docs/ARCHITECTUR
 ```text
 app/
   main.py     # FastAPI app: request IDs, error format, routers, serves the dashboard
-  platform/   # shared schemas, config, access-token auth, Firestore client, call_model(), image cleaning; later recommendations
+  today.py    # daily overview: asks each agent for recommendations, reports unavailable agents
+  platform/   # shared schemas, config, access-token auth, Firestore client, call_model(), image cleaning, recommendations and decisions
   finance/    # client for the Personal CFO's summary endpoint
   body/       # workouts (splits, log, progression) and meals (Gemini estimate from text or photo, you confirm, daily totals)
   skin/
@@ -19,7 +20,7 @@ tests/
 docs/
 ```
 
-Domain modules (`finance`, `body`, `skin`, `growth`) must not import each other; shared code goes in `platform`. This is enforced by import-linter.
+Domain modules (`finance`, `body`, `skin`, `growth`) must not import each other, and `platform` must not import any of them; shared code goes in `platform`. Both rules are enforced by import-linter.
 
 ## Development
 

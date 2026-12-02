@@ -1,9 +1,13 @@
 """Settings, read from the environment. No values are hard-coded here."""
 
 import os
+from datetime import timedelta, timezone
 
 # SELFMAX is single-user: the owner recorded on every record.
 OWNER = "me"
+
+# The user's time zone, for "today" in daily summaries. A fixed offset: India has no daylight saving.
+LOCAL_TZ = timezone(timedelta(hours=5, minutes=30), "IST")
 
 # Private access token for the dashboard and iPhone Shortcuts.
 ACCESS_TOKEN = os.environ.get("SELFMAX_ACCESS_TOKEN")

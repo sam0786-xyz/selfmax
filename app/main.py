@@ -11,9 +11,10 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
+from app import today
 from app.body import routes as body_routes
 from app.finance import routes as finance_routes
-from app.platform import auth
+from app.platform import auth, recommendations
 from app.platform.schemas import ErrorResponse
 
 logging.basicConfig(level=logging.INFO)
@@ -78,6 +79,8 @@ def health() -> dict:
 app.include_router(auth.router)
 app.include_router(finance_routes.router)
 app.include_router(body_routes.router)
+app.include_router(recommendations.router)
+app.include_router(today.router)
 
 if DASHBOARD_DIR.is_dir():
     app.mount("/", StaticFiles(directory=DASHBOARD_DIR, html=True), name="dashboard")

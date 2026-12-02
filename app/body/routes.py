@@ -9,8 +9,8 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from app.body import meals
-from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto
-from app.body.store import DatedStore, get_meal_store, get_store
+from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto, Targets
+from app.body.store import DatedStore, TargetsStore, get_meal_store, get_store, get_targets_store
 from app.body.workouts import (
     SCHEMA_VERSION,
     ExerciseProgress,
@@ -143,3 +143,14 @@ def meal_days(days: int = Query(default=7, ge=1, le=31), store: DatedStore[Meal]
 def delete_meal(meal_id: str = Path(pattern=RECORD_ID), store: DatedStore[Meal] = Depends(get_meal_store)) -> None:
     if not store.delete(meal_id):
         raise HTTPException(status_code=404, detail="Meal not found.")
+
+
+@router.get("/targets")
+def get_targets(store: TargetsStore = Depends(get_targets_store)) -> Targets:
+    return store.get()
+
+
+@router.put("/targets")
+def put_targets(body: Targets, store: TargetsStore = Depends(get_targets_store)) -> Targets:
+    store.set(body)
+    return body
