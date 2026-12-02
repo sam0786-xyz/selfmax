@@ -88,7 +88,8 @@ HOLDING = TypeAdapter(Holding)
 
 
 def market_key(holding: Stock | Fund | Deposit) -> str | None:
-    """The key of the holding's official price, if it has one."""
+    """The key of the holding's official price, if it has one. Stocks are keyed by NSE symbol, whichever
+    exchange's price is used: BSE uses the same symbol for most stocks, and one it does not is left unpriced."""
     if isinstance(holding, Stock):
         return f"nse:{holding.symbol}"
     if isinstance(holding, Fund):
@@ -99,7 +100,7 @@ def market_key(holding: Stock | Fund | Deposit) -> str | None:
 class Price(StrictModel):
     price: float
     as_of: date
-    source: Literal["nse", "amfi", "manual"]
+    source: Literal["nse", "bse", "amfi", "manual"]
 
 
 class PriceCache(StrictModel):

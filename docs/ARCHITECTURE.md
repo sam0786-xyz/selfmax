@@ -176,7 +176,7 @@ Investment research must distinguish verified financial data from model-generate
 Two things the CFO does not track live in the SELFMAX `finance` module, which reads the CFO only through the summary endpoint and never writes to it:
 
 - **Income plan:** the monthly income sources the user enters (salary, family support, ...). The Finance card compares it with this month's CFO spending: income minus bank debits so far, and the savings rate.
-- **Investments:** a hand-kept snapshot of holdings (NSE stocks and ETFs by symbol, mutual funds by AMFI scheme code, fixed deposits), valued with official end-of-day prices: NSE's daily bhavcopy (closing prices) and AMFI's NAV file. Both are whole-market public files, downloaded as they are, so NSE and AMFI receive nothing about the user's holdings. A price the user enters is used when it is newer than the official one. Fixed deposit values are estimates from the rate (quarterly compounding). SELFMAX shows numbers only: no buy, hold, or sell verdicts, and no model is called.
+- **Investments:** a hand-kept snapshot of holdings (NSE stocks and ETFs by symbol, mutual funds by AMFI scheme code, fixed deposits), valued with official end-of-day prices: NSE's daily bhavcopy (closing prices; BSE's bhavcopy, in the same format, when NSE refuses the request, as it does from some cloud networks) and AMFI's NAV file. These are whole-market public files, downloaded as they are, so the exchanges and AMFI receive nothing about the user's holdings. A price the user enters is used when it is newer than the official one. Fixed deposit values are estimates from the rate (quarterly compounding). SELFMAX shows numbers only: no buy, hold, or sell verdicts, and no model is called.
 
 #### Integration rule
 

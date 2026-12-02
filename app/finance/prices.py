@@ -1,5 +1,6 @@
 """End-of-day prices from official whole-market files: NSE's daily bhavcopy for
-stocks and ETFs, and AMFI's NAV file for mutual funds.
+stocks and ETFs (BSE's, in the same format, when NSE cannot be reached: NSE
+refuses requests from some cloud networks), and AMFI's NAV file for mutual funds.
 
 Only the public files are downloaded; nothing about the user's holdings is sent.
 Each file is kept in memory for an hour (a failed download for 15 minutes), so
@@ -20,9 +21,10 @@ logger = logging.getLogger("selfmax")
 
 AMFI_URL = "https://portal.amfiindia.com/spages/NAVAll.txt"
 NSE_URL = "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{day:%Y%m%d}_F_0000.csv.zip"
+BSE_URL = "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{day:%Y%m%d}_F_0000.CSV"
 USER_AGENT = "Mozilla/5.0 (compatible; selfmax-portfolio/1.0)"
 TIMEOUT_S = 10
-NSE_LOOKBACK_DAYS = 7  # weekends, holidays, and today's file before it is published
+LOOKBACK_DAYS = 7  # weekends, holidays, and today's file before it is published
 NSE_SERIES = ("EQ", "BE", "BZ", "SM", "ST")  # preferred in this order; block deals (BL) are never used
 KEPT_FOR = timedelta(hours=1)
 FAILED_KEPT_FOR = timedelta(minutes=15)
@@ -38,6 +40,7 @@ class Quote:
     name: str
     price: float
     as_of: date
+    source: str  # nse, bse, or amfi
 
 
 def parse_amfi(text: str) -> dict[str, Quote]:
@@ -56,24 +59,30 @@ def parse_amfi(text: str) -> dict[str, Quote]:
         if price <= 0:
             continue
         name = " - ".join(part.strip() for part in (scheme, plan, option) if part.strip())
-        funds[code] = Quote(name=name, price=price, as_of=as_of)
+        funds[code] = Quote(name=name, price=price, as_of=as_of, source="amfi")
     return funds
 
 
 def parse_bhavcopy(data: bytes) -> dict[str, Quote]:
-    """NSE symbol -> closing price, from the zipped CSV of one trading day."""
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        text = archive.read(archive.namelist()[0]).decode("utf-8")
+    """Symbol -> closing price, from one trading day's bhavcopy: NSE's is a zipped CSV, BSE's a plain one."""
+    if data[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            data = archive.read(archive.namelist()[0])
     best: dict[str, tuple[int, Quote]] = {}
-    for row in csv.DictReader(io.StringIO(text)):
-        series = row["SctySrs"].strip()
-        if series not in NSE_SERIES:
-            continue
-        rank = NSE_SERIES.index(series)
+    for row in csv.DictReader(io.StringIO(data.decode("utf-8-sig"))):
+        source, series = row["Src"].strip().lower(), row["SctySrs"].strip()
+        if source == "nse":
+            if series not in NSE_SERIES:
+                continue
+            rank = NSE_SERIES.index(series)
+        else:
+            rank = 0  # BSE lists each symbol once
         symbol = row["TckrSymb"].strip()
         if symbol in best and best[symbol][0] <= rank:
             continue
-        quote = Quote(name=row["FinInstrmNm"].strip(), price=float(row["ClsPric"]), as_of=date.fromisoformat(row["TradDt"]))
+        quote = Quote(
+            name=row["FinInstrmNm"].strip(), price=float(row["ClsPric"]), as_of=date.fromisoformat(row["TradDt"]), source=source
+        )
         best[symbol] = (rank, quote)
     return {symbol: quote for symbol, (_, quote) in best.items()}
 
@@ -102,15 +111,23 @@ def _load_funds(today: date) -> dict[str, Quote]:
     return funds
 
 
-def _load_stocks(today: date) -> dict[str, Quote]:
-    for back in range(NSE_LOOKBACK_DAYS + 1):
-        data = download(NSE_URL.format(day=today - timedelta(days=back)))
+def _latest_bhavcopy(url: str, today: date) -> dict[str, Quote]:
+    for back in range(LOOKBACK_DAYS + 1):
+        data = download(url.format(day=today - timedelta(days=back)))
         if data is not None:
             try:
                 return parse_bhavcopy(data)
-            except (zipfile.BadZipFile, KeyError, ValueError, IndexError) as exc:
+            except (zipfile.BadZipFile, KeyError, ValueError, IndexError, UnicodeDecodeError) as exc:
                 raise PricesUnavailable(f"Bhavcopy unreadable: {type(exc).__name__}") from exc
     raise PricesUnavailable("No bhavcopy in the last week")
+
+
+def _load_stocks(today: date) -> dict[str, Quote]:
+    try:
+        return _latest_bhavcopy(NSE_URL, today)
+    except PricesUnavailable as exc:
+        logger.warning("NSE prices unavailable, trying BSE: %s", exc)
+        return _latest_bhavcopy(BSE_URL, today)
 
 
 _kept: dict[str, tuple[datetime, dict[str, Quote] | None]] = {}

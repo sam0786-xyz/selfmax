@@ -80,8 +80,8 @@ def _current_prices(store: FinanceStore, holdings: list, now: datetime) -> dict[
     known = dict(saved.prices) if saved else {}
     wanted = {key for holding in holdings if (key := investments.market_key(holding))}
     fresh = dict(known)
-    for source, load in (("nse", prices.stocks), ("amfi", prices.funds)):
-        keys = {key for key in wanted if key.startswith(f"{source}:")}
+    for prefix, load in (("nse", prices.stocks), ("amfi", prices.funds)):
+        keys = {key for key in wanted if key.startswith(f"{prefix}:")}
         if not keys:
             continue
         try:
@@ -91,7 +91,7 @@ def _current_prices(store: FinanceStore, holdings: list, now: datetime) -> dict[
         for key in keys:
             quote = quotes.get(key.split(":", 1)[1])
             if quote:
-                fresh[key] = Price(price=quote.price, as_of=quote.as_of, source=source)
+                fresh[key] = Price(price=quote.price, as_of=quote.as_of, source=quote.source)
     if fresh != known:
         store.put_prices(PriceCache(updated_at=now, prices=fresh))
     return fresh

@@ -14,7 +14,7 @@ type FundIn = ManualPrice & { kind: "fund"; scheme_code: string; name: string; i
 type DepositIn = { kind: "fd"; name: string; principal: number; rate: number; start_date: string; maturity_date: string; interest_paid_out: boolean };
 type HoldingIn = StockIn | FundIn | DepositIn;
 type Holding = HoldingIn & { id: string };
-type Price = { price: number; as_of: string; source: "nse" | "amfi" | "manual" };
+type Price = { price: number; as_of: string; source: "nse" | "bse" | "amfi" | "manual" };
 type HoldingValue = {
   holding: Holding;
   invested: number;
@@ -42,7 +42,7 @@ const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateStrin
 const signed = (n: number) => `${n >= 0 ? "+" : "−"}${inr.format(Math.abs(n))}`;
 const pct = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%`;
 const KIND_NAMES = { stock: "Stocks & ETFs", fund: "Mutual funds", fd: "Fixed deposits" };
-const SOURCE_NAMES = { nse: "NSE close", amfi: "NAV", manual: "your price" };
+const SOURCE_NAMES = { nse: "NSE close", bse: "BSE close", amfi: "NAV", manual: "your price" };
 
 async function send(url: string, method: string, body?: unknown): Promise<string | null> {
   const response = await fetch(url, {
@@ -220,7 +220,7 @@ export function InvestmentsCard() {
         </button>
       )}
       {error && <p className="error">{error}</p>}
-      <p className="muted small">Official end-of-day prices: NSE closing prices and AMFI NAVs. FD values are estimates from the rate.</p>
+      <p className="muted small">Official end-of-day prices: NSE (or BSE) closing prices and AMFI NAVs. FD values are estimates from the rate.</p>
     </section>
   );
 }
