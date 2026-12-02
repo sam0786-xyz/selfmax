@@ -1,12 +1,15 @@
 """Body API: workouts (history, splits, progression) and meals (estimate, confirm, daily totals)."""
 
+import base64
+import binascii
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from app.body import meals
-from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn
+from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto
 from app.body.store import DatedStore, get_meal_store, get_store
 from app.body.workouts import (
     SCHEMA_VERSION,
@@ -20,6 +23,7 @@ from app.body.workouts import (
 )
 from app.platform import config, model
 from app.platform.auth import require_access
+from app.platform.images import InvalidImage
 from app.platform.schemas import Domain, Provenance
 
 PROGRESS_WINDOW = 200  # most recent workouts considered for progression and splits
@@ -75,18 +79,35 @@ def delete_workout(workout_id: str = Path(pattern=RECORD_ID), store: DatedStore[
 # --- Meals ---
 
 
-@router.post("/meals/estimate")
-def estimate_meal(body: MealDescription) -> MealDraft:
-    """Estimate items and macros for a description. Nothing is stored until the user saves."""
+def _draft(estimate: Callable[[], MealDraft], nothing_found: str) -> MealDraft:
     try:
-        draft = meals.estimate_meal(body.description.strip())
+        draft = estimate()
+    except InvalidImage as error:
+        raise HTTPException(status_code=422, detail=str(error))
     except model.ModelUnavailable as error:
         if error.reason == "limit_reached":
             raise HTTPException(status_code=429, detail="Today's estimate limit is reached. Enter the meal by hand.")
         raise HTTPException(status_code=503, detail="Meal estimates are unavailable. Enter the meal by hand.")
     if not draft.items:
-        raise HTTPException(status_code=422, detail="No food found in that description.")
+        raise HTTPException(status_code=422, detail=nothing_found)
     return draft
+
+
+@router.post("/meals/estimate")
+def estimate_meal(body: MealDescription) -> MealDraft:
+    """Estimate items and macros for a description. Nothing is stored until the user saves."""
+    return _draft(lambda: meals.estimate_meal(body.description.strip()), "No food found in that description.")
+
+
+@router.post("/meals/estimate-photo")
+def estimate_meal_photo(body: MealPhoto) -> MealDraft:
+    """Estimate from a photo. The photo is re-encoded without metadata, sent once, and not stored."""
+    try:
+        image = base64.b64decode(body.image_base64, validate=True)
+    except binascii.Error:
+        raise HTTPException(status_code=422, detail="The photo could not be read.")
+    note = (body.note or "").strip() or None
+    return _draft(lambda: meals.estimate_meal_photo(image, note), "No food found in that photo.")
 
 
 @router.post("/meals", status_code=201)

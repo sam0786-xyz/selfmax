@@ -18,7 +18,7 @@ type NumberField = (typeof NUMBERS)[number][0];
 
 // Item fields are edited as text and converted when saving.
 type EditableItem = { name: string; portion: string } & Record<NumberField, string>;
-type Editing = { description: string; model: string | null; items: EditableItem[] };
+type Editing = { description: string; model: string | null; fromPhoto: boolean; items: EditableItem[] };
 
 type Data =
   | { state: "loading" }
@@ -39,6 +39,27 @@ async function loadMeals(): Promise<Data> {
   } catch {
     return { state: "unavailable" };
   }
+}
+
+// Shrink on the phone so uploads are quick. The server re-encodes it again and strips metadata either way.
+async function photoAsBase64(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const blob = await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("encode failed"))), "image/jpeg", 0.85),
+  );
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  return dataUrl.slice(dataUrl.indexOf(",") + 1);
 }
 
 function today(): string {
@@ -163,19 +184,22 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function estimate() {
+  async function estimate(photo?: File) {
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/v1/body/meals/estimate", {
+      const body = photo
+        ? { image_base64: await photoAsBase64(photo), note: description.trim() || null }
+        : { description };
+      const response = await fetch(photo ? "/v1/body/meals/estimate-photo" : "/v1/body/meals/estimate", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description }),
+        body: JSON.stringify(body),
       });
       if (response.ok) {
         const draft: MealDraft = await response.json();
-        setEditing({ description: draft.description, model: draft.model, items: draft.items.map(editable) });
+        setEditing({ description: draft.description, model: draft.model, fromPhoto: Boolean(photo), items: draft.items.map(editable) });
       } else {
         setError((await errorOf(response)).message ?? "Could not estimate the meal.");
       }
@@ -188,7 +212,7 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
 
   function byHand() {
     setError("");
-    setEditing({ description, model: null, items: [{ ...EMPTY_ITEM }] });
+    setEditing({ description, model: null, fromPhoto: false, items: [{ ...EMPTY_ITEM }] });
   }
 
   function update(index: number, field: keyof EditableItem, value: string) {
@@ -241,9 +265,26 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
           value={description}
           onChange={(e) => setDescription(e.target.value)}
         />
-        <button type="button" disabled={busy || !description.trim()} onClick={estimate}>
-          {busy ? "Estimating…" : "Estimate"}
-        </button>
+        <div className="row even">
+          <button type="button" disabled={busy || !description.trim()} onClick={() => estimate()}>
+            {busy ? "Estimating…" : "Estimate"}
+          </button>
+          <label className={`button${busy ? " disabled" : ""}`}>
+            Photo
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              disabled={busy}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) estimate(file);
+              }}
+            />
+          </label>
+        </div>
+        <p className="muted small">With a photo, anything typed above is sent as a note, e.g. &quot;ate half&quot;. Photos are not saved.</p>
         <button type="button" className="link quiet" onClick={byHand}>
           Enter by hand
         </button>
@@ -262,7 +303,12 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
         onChange={(e) => setEditing({ ...editing, description: e.target.value })}
         required
       />
-      {editing.model && <p className="muted small">Estimated by {editing.model}. Check the portions and correct anything that is off.</p>}
+      {editing.model && (
+        <p className="muted small">
+          Estimated {editing.fromPhoto ? "from your photo " : ""}by {editing.model}
+          {editing.fromPhoto ? " (the photo was not saved)" : ""}. Check the portions and correct anything that is off.
+        </p>
+      )}
       {editing.items.map((item, index) => (
         <div key={index} className="item">
           <div className="row even">

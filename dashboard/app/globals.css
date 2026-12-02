@@ -133,7 +133,8 @@ textarea {
   color: var(--text);
 }
 
-button {
+button,
+label.button {
   font: inherit;
   min-height: 44px;
   padding: 0.6rem;
@@ -244,4 +245,14 @@ button.link.quiet {
 
 .item button.link {
   align-self: flex-end;
+}
+
+label.button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+label.button.disabled {
+  opacity: 0.6;
 }
