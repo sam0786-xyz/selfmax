@@ -1,10 +1,13 @@
 import logging
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 from pydantic import BaseModel
 
 from app.platform import config, model
+from app.platform.images import InvalidImage
 from app.platform.model import DataClass, ModelUnavailable, Task, Usage, call_model
 
 
@@ -114,3 +117,38 @@ def test_highly_sensitive_task_is_refused(fake, monkeypatch):
         call_model("test.sensitive", "system", "data", Answer)
     assert raised.value.reason == "not_approved"
     assert fake.client.calls == []
+
+
+def jpeg_with_location() -> bytes:
+    exif = Image.Exif()
+    exif.get_ifd(0x8825).update({1: "N", 2: (28.0, 36.0, 50.0)})
+    out = BytesIO()
+    Image.new("RGB", (2000, 1000), "orange").save(out, format="JPEG", exif=exif)
+    return out.getvalue()
+
+
+def test_image_is_cleaned_before_it_is_sent(fake):
+    call_model("body.meal_photo_estimate", "system", "No note.", Answer, image=jpeg_with_location())
+
+    part, prompt = fake.client.calls[0]["contents"]
+    assert prompt == "No note."
+    assert part.inline_data.mime_type == "image/jpeg"
+    sent = Image.open(BytesIO(part.inline_data.data))
+    assert sent.size == (1024, 512)
+    assert dict(sent.getexif()) == {}
+
+
+def test_image_counts_toward_the_worst_case(fake):
+    # Room for a text call but not for the image allowance on top.
+    text_worst = len("systemNo note.") * model.INPUT_USD_PER_TOKEN + 1024 * model.OUTPUT_USD_PER_TOKEN
+    fake.ledger.daily = Usage(cost_usd=model.DAILY_USD - text_worst - 0.001)
+    call_model("body.meal_photo_estimate", "system", "No note.", Answer)
+    with pytest.raises(ModelUnavailable):
+        call_model("body.meal_photo_estimate", "system", "No note.", Answer, image=jpeg_with_location())
+
+
+def test_unreadable_image_is_refused_before_anything_else(fake):
+    with pytest.raises(InvalidImage):
+        call_model("body.meal_photo_estimate", "system", "No note.", Answer, image=b"junk")
+    assert fake.client.calls == []
+    assert fake.ledger.recorded == []

@@ -1,11 +1,13 @@
+import base64
 from datetime import UTC, date, datetime
 
 import pytest
 
 from app.body import meals
-from app.body.meals import Meal, MealEstimate, MealItem, daily_totals
+from app.body.meals import Meal, MealEstimate, MealItem, MealPhotoEstimate, daily_totals
 from app.body.store import get_meal_store
 from app.platform import model
+from app.platform.images import InvalidImage
 from tests.conftest import AUTH, MemoryStore
 
 ROTI = {"name": "Roti", "portion": "2 rotis (~80 g)", "calories_kcal": 240, "protein_g": 8, "carbs_g": 48, "fat_g": 2}
@@ -68,6 +70,62 @@ class TestEstimate:
     def test_long_description_is_rejected_before_the_model(self, client, store, monkeypatch):
         sent = fake_model(monkeypatch)
         assert client.post("/v1/body/meals/estimate", headers=AUTH, json={"description": "x" * 501}).status_code == 422
+        assert sent == []
+
+
+def fake_photo_model(monkeypatch, description="Roti with dal", error=None):
+    sent = []
+
+    def call_model(task, system, prompt, schema, image=None):
+        sent.append((task, prompt, image))
+        if error:
+            raise error
+        return MealPhotoEstimate(description=description, items=[MealItem(**ROTI), MealItem(**DAL)]), "test-model"
+
+    monkeypatch.setattr(model, "call_model", call_model)
+    return sent
+
+
+def estimate_photo(client, image=b"jpeg-bytes", note=None):
+    body = {"image_base64": base64.b64encode(image).decode(), "note": note}
+    return client.post("/v1/body/meals/estimate-photo", headers=AUTH, json=body)
+
+
+class TestPhotoEstimate:
+    def test_returns_an_unsaved_draft(self, client, store, monkeypatch):
+        sent = fake_photo_model(monkeypatch)
+        response = estimate_photo(client, note=" ate half ")
+
+        assert response.status_code == 200
+        assert response.json() == {"description": "Roti with dal", "items": [ROTI, DAL], "model": "test-model"}
+        assert sent == [("body.meal_photo_estimate", "Note from the user: ate half", b"jpeg-bytes")]
+        assert store.records == {}
+
+    def test_without_a_note(self, client, store, monkeypatch):
+        sent = fake_photo_model(monkeypatch, description="")
+        response = estimate_photo(client)
+        assert sent[0][1] == "No note."
+        assert response.json()["description"] == "Meal from a photo"
+
+    def test_bad_base64(self, client, store, monkeypatch):
+        sent = fake_photo_model(monkeypatch)
+        response = client.post("/v1/body/meals/estimate-photo", headers=AUTH, json={"image_base64": "not base64!"})
+        assert response.status_code == 422
+        assert sent == []
+
+    def test_unreadable_image(self, client, store, monkeypatch):
+        fake_photo_model(monkeypatch, error=InvalidImage("That file is not a supported image."))
+        response = estimate_photo(client)
+        assert response.status_code == 422
+        assert response.json()["message"] == "That file is not a supported image."
+
+    def test_limit_reached(self, client, store, monkeypatch):
+        fake_photo_model(monkeypatch, error=model.ModelUnavailable("limit_reached"))
+        assert estimate_photo(client).status_code == 429
+
+    def test_requires_access(self, client, store, monkeypatch):
+        sent = fake_photo_model(monkeypatch)
+        assert client.post("/v1/body/meals/estimate-photo", json={"image_base64": "aGk="}).status_code == 401
         assert sent == []
 
 

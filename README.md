@@ -9,9 +9,9 @@ The full plan, architecture, privacy rules, and roadmap are in [docs/ARCHITECTUR
 ```text
 app/
   main.py     # FastAPI app: request IDs, error format, routers, serves the dashboard
-  platform/   # shared schemas, config, access-token auth, Firestore client, call_model(); later recommendations
+  platform/   # shared schemas, config, access-token auth, Firestore client, call_model(), image cleaning; later recommendations
   finance/    # client for the Personal CFO's summary endpoint
-  body/       # workouts (splits, log, progression) and meals (Gemini estimate, you confirm, daily totals)
+  body/       # workouts (splits, log, progression) and meals (Gemini estimate from text or photo, you confirm, daily totals)
   skin/
   growth/
 dashboard/    # Next.js static export, built into dashboard/out

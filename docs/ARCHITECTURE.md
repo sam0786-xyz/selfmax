@@ -535,6 +535,7 @@ Every task is registered in `app/platform/model.py` with its data class and outp
 | Task | Data class | What Gemini receives | Output tokens (incl. thinking) |
 |---|---|---|---|
 | `body.meal_estimate` | B | The meal description the user typed or dictated, nothing else | 1,024 |
+| `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged | 1,024 |
 
 Limits are counted per UTC day and month in the `platform_model_usage` Firestore collection. A call is refused if the limit would be crossed at its worst case (one token per input character, every output token used):
 
@@ -543,7 +544,7 @@ Limits are counted per UTC day and month in the `platform_model_usage` Firestore
 | Daily | 40 | $0.10 |
 | Monthly | 600 | $2.00 (about ₹170) |
 
-Measured on 2026-12-02: a meal estimate is about 690 input and 375–500 output tokens, about $0.004–0.005, so 4 meals a day costs about ₹45 a month. A refused or failed estimate falls back to entering the meal by hand.
+Measured on 2026-12-02: a meal estimate is about 690 input and 375–500 output tokens, about $0.004–0.005, so 4 meals a day costs about ₹45 a month. A photo estimate is about 1,850 input and 520–610 output tokens, about $0.007, and takes about 7–8 seconds. Every image passes through `app/platform/images.py` inside `call_model()`, so no caller can send one with metadata. The worst-case check counts an image as 3,000 input tokens. A refused or failed estimate falls back to entering the meal by hand.
 
 ### Model selection principles
 

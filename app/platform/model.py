@@ -1,7 +1,7 @@
 """call_model(): the single entry point for model calls.
 
 Before a call: the task must be registered, the provider must be approved for
-the task's data class, and the call must fit the daily and monthly limits on
+the task's data class, any image is re-encoded without metadata, and the call must fit the daily and monthly limits on
 calls and cost, counted at its worst case. After it: output is validated
 against the task's schema, and usage is recorded. Logs hold token counts and
 cost only, never prompts or outputs.
@@ -17,7 +17,7 @@ from google.cloud import firestore as fs
 from google.genai import types
 from pydantic import BaseModel, ValidationError
 
-from app.platform import config, firestore
+from app.platform import config, firestore, images
 
 logger = logging.getLogger("selfmax")
 
@@ -38,6 +38,7 @@ class Task:
 
 TASKS = {
     "body.meal_estimate": Task(DataClass.PERSONAL, max_output_tokens=1024),
+    "body.meal_photo_estimate": Task(DataClass.PERSONAL, max_output_tokens=1024),
 }
 
 # Approved processors: SELFMAX sends no Class C data to Gemini.
@@ -46,6 +47,8 @@ GEMINI_DATA_CLASSES = {DataClass.LOW, DataClass.PERSONAL}
 # gemini-4-hydrogen prices; thinking tokens are billed as output.
 INPUT_USD_PER_TOKEN = 1.50 / 1_000_000
 OUTPUT_USD_PER_TOKEN = 7.50 / 1_000_000
+
+IMAGE_WORST_TOKENS = 3000  # an image counted generously for the worst-case check
 
 DAILY_CALLS, DAILY_USD = 40, 0.10
 MONTHLY_CALLS, MONTHLY_USD = 600, 2.00
@@ -97,12 +100,15 @@ def get_ledger() -> UsageLedger:
     return UsageLedger()
 
 
-def call_model[T: BaseModel](task_name: str, system: str, prompt: str, schema: type[T]) -> tuple[T, str]:
-    """Run a registered task. Returns the validated output and the model name to
-    record with it. Raises ModelUnavailable."""
+def call_model[T: BaseModel](task_name: str, system: str, prompt: str, schema: type[T], image: bytes | None = None) -> tuple[T, str]:
+    """Run a registered task, optionally with one image. Returns the validated
+    output and the model name to record with it. Raises ModelUnavailable, or
+    images.InvalidImage for an image that cannot be read."""
     task = TASKS[task_name]
     if task.data_class not in GEMINI_DATA_CLASSES:
         raise ModelUnavailable("not_approved")
+    if image is not None:
+        image = images.clean_jpeg(image)
     client = get_client()
     if client is None:
         raise ModelUnavailable("not_configured")
@@ -112,7 +118,8 @@ def call_model[T: BaseModel](task_name: str, system: str, prompt: str, schema: t
     ledger = get_ledger()
     daily, monthly = ledger.totals(day, month)
     # Worst case: a token per character of input, and every output token used.
-    worst_usd = len(system + prompt) * INPUT_USD_PER_TOKEN + task.max_output_tokens * OUTPUT_USD_PER_TOKEN
+    worst_input = len(system + prompt) + (IMAGE_WORST_TOKENS if image is not None else 0)
+    worst_usd = worst_input * INPUT_USD_PER_TOKEN + task.max_output_tokens * OUTPUT_USD_PER_TOKEN
     if (
         daily.calls >= DAILY_CALLS
         or monthly.calls >= MONTHLY_CALLS
@@ -126,7 +133,7 @@ def call_model[T: BaseModel](task_name: str, system: str, prompt: str, schema: t
     try:
         response = client.models.generate_content(
             model=config.GEMINI_MODEL,
-            contents=prompt,
+            contents=[types.Part.from_bytes(data=image, mime_type="image/jpeg"), prompt] if image is not None else prompt,
             config=types.GenerateContentConfig(
                 system_instruction=system,
                 response_mime_type="application/json",
