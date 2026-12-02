@@ -2,18 +2,20 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-// Mirror BodyPart, Workout, Split and ExerciseProgress in app/body/workouts.py.
-const BODY_PARTS = ["chest", "back", "shoulders", "biceps", "triceps", "legs", "core"] as const;
+// Mirror BodyPart, Exercise, Workout, Split and ExerciseProgress in app/body/workouts.py, and CatalogueEntry in app/body/exercises.py.
+const BODY_PARTS = ["chest", "back", "shoulders", "biceps", "triceps", "legs", "core", "cardio"] as const;
 type BodyPart = (typeof BODY_PARTS)[number];
 type WorkoutSet = { weight_kg: number; reps: number };
+type Exercise = { name: string; sets: WorkoutSet[]; minutes: number | null; distance_km: number | null };
 type Workout = {
   id: string;
   performed_on: string;
   body_parts: BodyPart[];
-  exercises: { name: string; sets: WorkoutSet[] }[];
+  exercises: Exercise[];
   notes: string | null;
 };
-type Split = { body_parts: BodyPart[]; last_performed_on: string | null; log: string };
+type Split = { body_parts: BodyPart[]; last_performed_on: string | null; log: string; exercises: Exercise[] };
+type CatalogueEntry = { name: string; body_part: BodyPart; kind: "strength" | "cardio" };
 type ExerciseProgress = {
   name: string;
   sessions: number;
@@ -26,7 +28,7 @@ type ExerciseProgress = {
 
 type Data =
   | { state: "loading" }
-  | { state: "ready"; workouts: Workout[]; splits: Record<string, Split>; progress: ExerciseProgress[] }
+  | { state: "ready"; workouts: Workout[]; splits: Record<string, Split>; progress: ExerciseProgress[]; catalogue: CatalogueEntry[] }
   | { state: "unavailable"; requestId?: string };
 
 async function errorOf(response: Response): Promise<{ message?: string; request_id?: string }> {
@@ -36,26 +38,30 @@ async function errorOf(response: Response): Promise<{ message?: string; request_
 async function loadBody(): Promise<Data> {
   try {
     const responses = await Promise.all(
-      ["/v1/body/workouts", "/v1/body/splits", "/v1/body/workouts/progress"].map((url) => fetch(url, { credentials: "same-origin" })),
+      ["/v1/body/workouts", "/v1/body/splits", "/v1/body/workouts/progress", "/v1/body/exercises"].map((url) =>
+        fetch(url, { credentials: "same-origin" }),
+      ),
     );
     const failed = responses.find((response) => !response.ok);
     if (failed) return { state: "unavailable", requestId: (await errorOf(failed)).request_id };
-    const [workouts, splits, progress] = await Promise.all(responses.map((response) => response.json()));
-    return { state: "ready", workouts, splits, progress };
+    const [workouts, splits, progress, catalogue] = await Promise.all(responses.map((response) => response.json()));
+    return { state: "ready", workouts, splits, progress, catalogue };
   } catch {
     return { state: "unavailable" };
   }
 }
 
-// Mirrors split_label in app/body/workouts.py.
+// Mirrors canonical_parts and split_label in app/body/workouts.py: cardio is a split only on its own.
 function splitLabel(parts: BodyPart[]): string {
-  return BODY_PARTS.filter((part) => parts.includes(part))
+  return BODY_PARTS.filter((part) => parts.includes(part) && (part !== "cardio" || parts.length === 1))
     .map((part) => part[0].toUpperCase() + part.slice(1))
     .join(" + ");
 }
 
-// Same format the log is written in, so an entry can be copied back into the form.
-function formatSets(sets: WorkoutSet[]): string {
+// Same format as the text log: repeated sets written once with x count; cardio as minutes and km.
+function formatSets(exercise: Exercise): string {
+  if (exercise.minutes !== null) return `${exercise.minutes} min${exercise.distance_km !== null ? `, ${exercise.distance_km} km` : ""}`;
+  const sets = exercise.sets;
   const groups: { set: WorkoutSet; count: number }[] = [];
   for (const set of sets) {
     const last = groups[groups.length - 1];
@@ -96,7 +102,7 @@ export function BodyCard() {
       )}
       {data.state === "ready" && (
         <>
-          <WorkoutForm splits={data.splits} onSaved={refresh} />
+          <WorkoutForm splits={data.splits} catalogue={data.catalogue} progress={data.progress} onSaved={refresh} />
           {data.progress.length > 0 && (
             <details>
               <summary>Progress</summary>
@@ -131,7 +137,7 @@ export function BodyCard() {
                   </div>
                   {workout.exercises.map((exercise, index) => (
                     <div key={index} className="small">
-                      {exercise.name}: {formatSets(exercise.sets)}
+                      {exercise.name}: {formatSets(exercise)}
                     </div>
                   ))}
                   {workout.notes && <div className="muted small">{workout.notes}</div>}
@@ -145,36 +151,96 @@ export function BodyCard() {
   );
 }
 
-function WorkoutForm({ splits, onSaved }: { splits: Record<string, Split>; onSaved: () => void }) {
+// One exercise in the form; numbers stay as typed until saved.
+type Entry = { name: string; custom: boolean; sets: { kg: string; reps: string }[]; minutes: string; km: string };
+const OTHER = "__other";
+const blankSets = (count: number) => Array.from({ length: count }, () => ({ kg: "", reps: "" }));
+const blankEntry = (): Entry => ({ name: "", custom: false, sets: blankSets(3), minutes: "", km: "" });
+
+function fromExercise(exercise: Exercise, known: Set<string>): Entry {
+  return {
+    name: exercise.name,
+    custom: !known.has(exercise.name),
+    sets: exercise.sets.map((s) => ({ kg: String(s.weight_kg), reps: String(s.reps) })),
+    minutes: exercise.minutes === null ? "" : String(exercise.minutes),
+    km: exercise.distance_km === null ? "" : String(exercise.distance_km),
+  };
+}
+
+function WorkoutForm({
+  splits,
+  catalogue,
+  progress,
+  onSaved,
+}: {
+  splits: Record<string, Split>;
+  catalogue: CatalogueEntry[];
+  progress: ExerciseProgress[];
+  onSaved: () => void;
+}) {
   const [parts, setParts] = useState<BodyPart[]>([]);
   const [other, setOther] = useState(false);
   const [performedOn, setPerformedOn] = useState(today);
-  const [log, setLog] = useState("");
-  const [prefilled, setPrefilled] = useState("");
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [edited, setEdited] = useState(false);
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  // Start from the last workout of the same split, unless the log has been edited.
+  const kinds = new Map(catalogue.map((e) => [e.name, e.kind]));
+  // Names logged before that are not in the list, so their progress carries on.
+  const known = new Set([...catalogue.map((e) => e.name), ...progress.map((p) => p.name)]);
+  const isCardio = (entry: Entry) => kinds.get(entry.name) === "cardio" || (entry.sets.length === 0 && entry.minutes !== "");
+
+  // Start from the last workout of the same split, unless the form has been edited.
   function choose(nextParts: BodyPart[]) {
     setParts(nextParts);
-    const start = splits[splitLabel(nextParts)]?.log ?? "";
-    if (log === prefilled) {
-      setLog(start);
-      setPrefilled(start);
-    }
+    if (edited) return;
+    const last = splits[splitLabel(nextParts)]?.exercises ?? [];
+    setEntries(last.length > 0 ? last.map((e) => fromExercise(e, known)) : [blankEntry()]);
   }
 
   function toggle(part: BodyPart) {
     choose(parts.includes(part) ? parts.filter((p) => p !== part) : [...parts, part]);
   }
 
+  function update(index: number, change: Partial<Entry>) {
+    setEdited(true);
+    setEntries(entries.map((entry, i) => (i === index ? { ...entry, ...change } : entry)));
+  }
+
+  function pick(index: number, value: string) {
+    if (value === OTHER) return update(index, { name: "", custom: true });
+    const cardio = kinds.get(value) === "cardio";
+    const entry = entries[index];
+    update(index, {
+      name: value,
+      custom: false,
+      sets: cardio ? [] : entry.sets.length > 0 ? entry.sets : blankSets(3),
+      minutes: cardio ? entry.minutes : "",
+      km: cardio ? entry.km : "",
+    });
+  }
+
+  function toExercise(entry: Entry): Exercise | string {
+    const name = entry.name.trim();
+    if (!name) return "Choose an exercise for each row, or remove the empty ones.";
+    if (isCardio(entry)) {
+      if (!entry.minutes) return `${name}: enter the minutes.`;
+      return { name, sets: [], minutes: Number(entry.minutes), distance_km: entry.km ? Number(entry.km) : null };
+    }
+    const sets = entry.sets.filter((s) => s.kg !== "" || s.reps !== "");
+    if (sets.length === 0 || sets.some((s) => s.kg === "" || s.reps === "")) return `${name}: enter kg and reps for each set (0 kg for bodyweight).`;
+    return { name, sets: sets.map((s) => ({ weight_kg: Number(s.kg), reps: Number(s.reps) })), minutes: null, distance_km: null };
+  }
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (parts.length === 0) {
-      setError("Choose what you trained.");
-      return;
-    }
+    if (parts.length === 0) return setError("Choose what you trained.");
+    const exercises = entries.map(toExercise);
+    const problem = exercises.find((e) => typeof e === "string");
+    if (problem !== undefined) return setError(problem as string);
+    if (exercises.length === 0) return setError("Add at least one exercise.");
     setSaving(true);
     setError("");
     try {
@@ -182,13 +248,13 @@ function WorkoutForm({ splits, onSaved }: { splits: Record<string, Split>; onSav
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ performed_on: performedOn, body_parts: parts, log, notes: notes || null }),
+        body: JSON.stringify({ performed_on: performedOn, body_parts: parts, exercises, notes: notes || null }),
       });
       if (response.ok) {
         setParts([]);
         setOther(false);
-        setLog("");
-        setPrefilled("");
+        setEntries([]);
+        setEdited(false);
         setNotes("");
         onSaved();
       } else {
@@ -202,6 +268,11 @@ function WorkoutForm({ splits, onSaved }: { splits: Record<string, Split>; onSav
   }
 
   const selected = splitLabel(parts);
+  const last = splits[selected];
+  // The trained parts' exercises first, then the rest of the gym.
+  const groupOrder = [...BODY_PARTS].sort((a, b) => Number(!parts.includes(a)) - Number(!parts.includes(b)));
+  const yours = progress.map((p) => p.name).filter((name) => !kinds.has(name));
+  const decimal = { inputMode: "decimal" as const };
 
   return (
     <form className="stack" onSubmit={submit}>
@@ -236,18 +307,111 @@ function WorkoutForm({ splits, onSaved }: { splits: Record<string, Split>; onSav
 
       {parts.length > 0 && (
         <>
-          {prefilled && log === prefilled && (
-            <p className="muted small">From your last {selected} workout ({splits[selected]?.last_performed_on}). Edit what changed.</p>
+          {!edited && last?.last_performed_on && entries.length > 0 && (
+            <p className="muted small">From your last {selected} workout ({last.last_performed_on}). Change what&apos;s different.</p>
           )}
-          <textarea
-            aria-label="Workout"
-            rows={6}
-            placeholder={"Bench press: 60x8x3, 65x6\nDips: 0x12x3"}
-            value={log}
-            onChange={(e) => setLog(e.target.value)}
-            required
-          />
-          <p className="muted small">One exercise per line: kg x reps, add x sets to repeat; 0 kg is bodyweight.</p>
+          {entries.map((entry, index) => (
+            <div key={index} className="stack exercise">
+              <div className="row search">
+                <select aria-label="Exercise" value={entry.custom ? OTHER : entry.name} onChange={(e) => pick(index, e.target.value)}>
+                  <option value="" disabled>
+                    Choose an exercise…
+                  </option>
+                  {yours.length > 0 && (
+                    <optgroup label="Your exercises">
+                      {yours.map((name) => (
+                        <option key={name}>{name}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {groupOrder.map((part) => (
+                    <optgroup key={part} label={splitLabel([part])}>
+                      {catalogue
+                        .filter((e) => e.body_part === part)
+                        .map((e) => (
+                          <option key={e.name}>{e.name}</option>
+                        ))}
+                    </optgroup>
+                  ))}
+                  <option value={OTHER}>Other (type a name)</option>
+                </select>
+                <button type="button" className="link" aria-label="Remove exercise" onClick={() => {
+                  setEdited(true);
+                  setEntries(entries.filter((_, i) => i !== index));
+                }}>
+                  Remove
+                </button>
+              </div>
+              {entry.custom && (
+                <input aria-label="Exercise name" placeholder="Exercise name" value={entry.name} maxLength={80} onChange={(e) => update(index, { name: e.target.value })} />
+              )}
+              {isCardio(entry) ? (
+                <div className="row even">
+                  <input aria-label="Minutes" placeholder="Minutes" {...decimal} value={entry.minutes} onChange={(e) => update(index, { minutes: e.target.value })} />
+                  <input aria-label="Distance in km" placeholder="km (optional)" {...decimal} value={entry.km} onChange={(e) => update(index, { km: e.target.value })} />
+                </div>
+              ) : (
+                <>
+                  {entry.sets.length > 0 && (
+                    <div className="set-row muted small" aria-hidden="true">
+                      <span />
+                      <span>kg</span>
+                      <span>reps</span>
+                      <span />
+                    </div>
+                  )}
+                  {entry.sets.map((set, setIndex) => (
+                    <div key={setIndex} className="set-row">
+                      <span className="muted small">Set {setIndex + 1}</span>
+                      <input
+                        aria-label={`Set ${setIndex + 1} kg`}
+                        placeholder="kg"
+                        {...decimal}
+                        value={set.kg}
+                        onChange={(e) => update(index, { sets: entry.sets.map((s, i) => (i === setIndex ? { ...s, kg: e.target.value } : s)) })}
+                      />
+                      <input
+                        aria-label={`Set ${setIndex + 1} reps`}
+                        placeholder="reps"
+                        inputMode="numeric"
+                        value={set.reps}
+                        onChange={(e) => update(index, { sets: entry.sets.map((s, i) => (i === setIndex ? { ...s, reps: e.target.value } : s)) })}
+                      />
+                      <button
+                        type="button"
+                        className="link"
+                        aria-label={`Remove set ${setIndex + 1}`}
+                        onClick={() => update(index, { sets: entry.sets.filter((_, i) => i !== setIndex) })}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="link quiet"
+                    onClick={() => {
+                      const previous = entry.sets[entry.sets.length - 1];
+                      update(index, { sets: [...entry.sets, previous ? { ...previous } : { kg: "", reps: "" }] });
+                    }}
+                  >
+                    + Add set
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              setEdited(true);
+              setEntries([...entries, blankEntry()]);
+            }}
+          >
+            Add exercise
+          </button>
+          <p className="muted small">0 kg is bodyweight. Cardio takes minutes and, if you like, km.</p>
           <div className="row">
             <input aria-label="Date" type="date" value={performedOn} onChange={(e) => setPerformedOn(e.target.value)} required />
             <input aria-label="Notes" placeholder="Notes" value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} />

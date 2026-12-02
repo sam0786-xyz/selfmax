@@ -45,7 +45,7 @@ async function loadMeals(): Promise<Data> {
 }
 
 // Shrink on the phone so uploads are quick. The server re-encodes it again and strips metadata either way.
-async function photoAsBase64(file: File): Promise<string> {
+export async function photoAsBase64(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");

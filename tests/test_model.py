@@ -152,3 +152,35 @@ def test_unreadable_image_is_refused_before_anything_else(fake):
         call_model("body.meal_photo_estimate", "system", "No note.", Answer, image=b"junk")
     assert fake.client.calls == []
     assert fake.ledger.recorded == []
+
+
+class SearchClient(FakeClient):
+    """A grounded plain-text reply, with the queries run and the sites used."""
+
+    def generate_content(self, **kwargs):
+        response = super().generate_content(**kwargs)
+        web = [SimpleNamespace(web=SimpleNamespace(title=t)) for t in ("example.com", "shop.example", "example.com")]
+        grounding = SimpleNamespace(web_search_queries=["q1", "q2"], grounding_chunks=web)
+        response.candidates = [SimpleNamespace(grounding_metadata=grounding)]
+        response.text = "Example Serum by Example: Niacinamide 10%"
+        return response
+
+
+def test_search_text_uses_google_search_without_a_schema(fake, monkeypatch):
+    client = SearchClient()
+    monkeypatch.setattr(model, "get_client", lambda: client)
+
+    text, model_name, sources = model.search_text("skin.product_lookup", "system text", "Example Serum")
+
+    assert (text, model_name, sources) == ("Example Serum by Example: Niacinamide 10%", "test-model", ["example.com", "shop.example"])
+    sent = client.calls[0]["config"]
+    assert sent.tools[0].google_search is not None
+    assert sent.response_json_schema is None  # the model rarely searches when asked for structured output
+    # tokens as before, plus 2 search queries at $14 per 1000
+    assert fake.ledger.recorded == [pytest.approx(1000 * 1.5e-6 + 400 * 7.5e-6 + 2 * 0.014)]
+
+
+def test_search_only_for_search_tasks(fake):
+    with pytest.raises(ModelUnavailable) as raised:
+        model.search_text("body.meal_estimate", "system", "prompt")
+    assert raised.value.reason == "not_approved"

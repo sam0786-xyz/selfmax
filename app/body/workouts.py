@@ -1,10 +1,12 @@
 """Workout records, the plain-text workout log format, and progression summaries.
 
-The log format is shared by the dashboard and the iPhone Shortcut. One exercise
-per line, sets as WEIGHTxREPS, with an optional xSETS for repeated sets:
+The plain-text log format is what the iPhone Shortcut sends (the dashboard sends
+exercises as structured sets). One exercise per line, sets as WEIGHTxREPS, with
+an optional xSETS for repeated sets; cardio as minutes and, optionally, km:
 
     Bench press: 60x8x3, 65x6
     Pull-up: 0x10x3
+    Treadmill (run): 20 min, 3 km
 
 Weight is in kilograms; 0 means bodyweight. Parsing is deterministic: no model.
 
@@ -15,9 +17,9 @@ Back + Biceps, is just that set of parts; there is no separate split record.
 import re
 from datetime import date
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, Field, model_validator
 
 from app.platform.schemas import Record, StrictModel
 
@@ -26,6 +28,7 @@ MAX_EXERCISES = 30
 MAX_SETS = 50
 
 _SET = re.compile(r"^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+)(?:\s*[x×]\s*(\d+))?$", re.IGNORECASE)
+_CARDIO = re.compile(r"^(\d+(?:\.\d+)?)\s*(min|km)$", re.IGNORECASE)
 
 
 class BodyPart(StrEnum):
@@ -36,6 +39,7 @@ class BodyPart(StrEnum):
     TRICEPS = "triceps"
     LEGS = "legs"
     CORE = "core"
+    CARDIO = "cardio"
 
 
 # Always offered, even before they have been logged.
@@ -46,7 +50,7 @@ DEFAULT_SPLITS = [
 ]
 
 _PART_ORDER = list(BodyPart)
-_FORMAT_HINT = "write each line as 'Exercise: WEIGHTxREPS, ...', e.g. 'Bench press: 60x8x3, 65x6'"
+_FORMAT_HINT = "write each line as 'Exercise: WEIGHTxREPS, ...', e.g. 'Bench press: 60x8x3, 65x6', or 'Treadmill: 20 min, 3 km'"
 
 
 class WorkoutSet(StrictModel):
@@ -55,13 +59,29 @@ class WorkoutSet(StrictModel):
 
 
 class Exercise(StrictModel):
+    """Strength: one or more sets. Cardio: minutes, and optionally distance, with no sets."""
+
     name: str = Field(min_length=1, max_length=80)
-    sets: list[WorkoutSet] = Field(min_length=1, max_length=MAX_SETS)
+    sets: list[WorkoutSet] = Field(default_factory=list, max_length=MAX_SETS)
+    minutes: float | None = Field(default=None, gt=0, le=600)
+    distance_km: float | None = Field(default=None, gt=0, le=300)
+
+    @model_validator(mode="after")
+    def sets_or_minutes(self) -> Self:
+        if self.minutes is None and (not self.sets or self.distance_km is not None):
+            raise ValueError(f"{self.name}: add at least one set (kg and reps), or minutes for cardio.")
+        if self.minutes is not None and self.sets:
+            raise ValueError(f"{self.name}: log sets or minutes, not both.")
+        return self
 
 
 def canonical_parts(parts: list[BodyPart]) -> list[BodyPart]:
-    """Deduplicated, in BodyPart order, so a split has one spelling."""
-    return sorted(set(parts), key=_PART_ORDER.index)
+    """Deduplicated, in BodyPart order, so a split has one spelling. Cardio is a split
+    only on its own: cardio added to a Chest + Triceps day is still that split."""
+    unique = set(parts)
+    if len(unique) > 1:
+        unique.discard(BodyPart.CARDIO)
+    return sorted(unique, key=_PART_ORDER.index)
 
 
 def split_label(parts: list[BodyPart]) -> str:
@@ -72,12 +92,19 @@ BodyParts = Annotated[list[BodyPart], Field(min_length=1, max_length=len(BodyPar
 
 
 class WorkoutLog(StrictModel):
-    """What the dashboard and the Shortcut send."""
+    """What the dashboard (exercises) and the Shortcut (log text) send: one or the other."""
 
     performed_on: date
     body_parts: BodyParts
-    log: str = Field(min_length=1, max_length=4000)
+    log: str | None = Field(default=None, min_length=1, max_length=4000)
+    exercises: list[Exercise] | None = Field(default=None, min_length=1, max_length=MAX_EXERCISES)
     notes: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def log_or_exercises(self) -> Self:
+        if (self.log is None) == (self.exercises is None):
+            raise ValueError("Send the workout as either a log or a list of exercises.")
+        return self
 
 
 class Workout(Record):
@@ -91,6 +118,7 @@ class Split(StrictModel):
     body_parts: list[BodyPart]
     last_performed_on: date | None
     log: str  # the last workout of this split in log format, to start from; empty if never logged
+    exercises: list[Exercise]  # the same workout's exercises; empty if never logged
 
 
 class ExerciseProgress(StrictModel):
@@ -118,8 +146,11 @@ def parse_log(text: str) -> list[Exercise]:
         name = " ".join(name.split())
         if not separator or not name or len(name) > 80:
             raise ValueError(f"Line {number}: {_FORMAT_HINT}.")
-        sets = []
+        sets, cardio = [], {}
         for token in sets_text.split(","):
+            if cardio_match := _CARDIO.match(token.strip()):
+                cardio["minutes" if cardio_match[2].lower() == "min" else "distance_km"] = float(cardio_match[1])
+                continue
             match = _SET.match(token.strip())
             if not match:
                 raise ValueError(f"Line {number}: {_FORMAT_HINT}.")
@@ -129,7 +160,9 @@ def parse_log(text: str) -> list[Exercise]:
             sets.extend(WorkoutSet(weight_kg=weight, reps=reps) for _ in range(repeat))
         if len(sets) > MAX_SETS:
             raise ValueError(f"Line {number}: at most {MAX_SETS} sets per exercise.")
-        exercises.append(Exercise(name=name, sets=sets))
+        if cardio and (sets or "minutes" not in cardio or not 0 < cardio["minutes"] <= 600 or not 0 < cardio.get("distance_km", 1) <= 300):
+            raise ValueError(f"Line {number}: cardio is minutes (1-600) and, optionally, km (up to 300), with no sets.")
+        exercises.append(Exercise(name=name, sets=sets, **cardio))
     if not exercises:
         raise ValueError(f"The log is empty: {_FORMAT_HINT}.")
     if len(exercises) > MAX_EXERCISES:
@@ -141,6 +174,10 @@ def format_log(exercises: list[Exercise]) -> str:
     """The inverse of parse_log: consecutive identical sets are written once with xSETS."""
     lines = []
     for exercise in exercises:
+        if exercise.minutes is not None:
+            distance = f", {exercise.distance_km:g} km" if exercise.distance_km is not None else ""
+            lines.append(f"{exercise.name}: {exercise.minutes:g} min{distance}")
+            continue
         groups: list[list] = []
         for s in exercise.sets:
             if groups and groups[-1][0] == s:
@@ -163,9 +200,14 @@ def summarize_splits(workouts: list[Workout]) -> dict[str, Split]:
     for workout in _newest_first(workouts):
         label = split_label(workout.body_parts)
         if label not in splits:
-            splits[label] = Split(body_parts=workout.body_parts, last_performed_on=workout.performed_on, log=format_log(workout.exercises))
+            splits[label] = Split(
+                body_parts=workout.body_parts,
+                last_performed_on=workout.performed_on,
+                log=format_log(workout.exercises),
+                exercises=workout.exercises,
+            )
     for parts in DEFAULT_SPLITS:
-        splits.setdefault(split_label(list(parts)), Split(body_parts=list(parts), last_performed_on=None, log=""))
+        splits.setdefault(split_label(list(parts)), Split(body_parts=list(parts), last_performed_on=None, log="", exercises=[]))
     return splits
 
 
@@ -177,7 +219,8 @@ def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
     for workout in newest_first:
         sets_by_key: dict[str, list[WorkoutSet]] = {}
         for exercise in workout.exercises:
-            sets_by_key.setdefault(exercise_key(exercise.name), []).extend(exercise.sets)
+            if exercise.sets:  # cardio has no sets to progress
+                sets_by_key.setdefault(exercise_key(exercise.name), []).extend(exercise.sets)
         for key, sets in sets_by_key.items():
             sessions.setdefault(key, []).append((workout, sets))
 

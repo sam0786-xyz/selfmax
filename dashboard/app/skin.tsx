@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { photoAsBase64 } from "./meals";
 import { Ingredients } from "./skin-ingredients";
 import { Skeleton } from "./ui";
 
@@ -105,7 +106,7 @@ export function SkinCard() {
         <RoutineLog key={routine} date={today.date} today={today[routine]} hasSteps={routines[routine].length > 0} change={change} />
       ))}
       <RoutineEditor products={products} routines={routines} conflicts={conflicts} change={change} />
-      <Products products={products} change={change} />
+      <Products products={products} routines={routines} change={change} />
       <Ingredients />
       {error && <p className="error">{error}</p>}
     </section>
@@ -288,20 +289,76 @@ function RoutineEditor({
   );
 }
 
-function Products({ products, change }: { products: Product[]; change: Change }) {
+type Lookup = { draft: { name: string; brand: string; ingredients: string[] }; sources: string[]; model: string; fromPhoto: boolean };
+
+function Products({ products, routines, change }: { products: Product[]; routines: Routines; change: Change }) {
   const [name, setName] = useState("");
   const [brand, setBrand] = useState("");
   const [ingredients, setIngredients] = useState("");
+  const [addTo, setAddTo] = useState<Routine[]>([]);
+  const [lookup, setLookup] = useState<Lookup | null>(null);
+  const [finding, setFinding] = useState(false);
+  const [error, setError] = useState("");
+
+  async function find(photo?: File) {
+    setFinding(true);
+    setError("");
+    const body = photo ? { image_base64: await photoAsBase64(photo).catch(() => "") } : { name: name.trim(), brand: brand.trim() || null };
+    const response = await fetch(photo ? "/v1/skin/products/photo" : "/v1/skin/products/lookup", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    if (response?.ok) {
+      const result = await response.json();
+      setLookup({ ...result, fromPhoto: Boolean(photo) });
+      if (result.draft.name) setName(result.draft.name);
+      if (result.draft.brand) setBrand(result.draft.brand);
+      setIngredients(result.draft.ingredients.join(", "));
+    } else {
+      setError((response && (await errorOf(response)).message) || "Gemini is unavailable right now. Enter the ingredients by hand.");
+    }
+    setFinding(false);
+  }
+
+  function reset() {
+    setName("");
+    setBrand("");
+    setIngredients("");
+    setAddTo([]);
+    setLookup(null);
+  }
 
   async function add(event: React.FormEvent) {
     event.preventDefault();
-    const ok = await change("/v1/skin/products", "POST", { name, brand: brand || null, ingredients: ingredients.split(",") });
-    if (ok) {
-      setName("");
-      setBrand("");
-      setIngredients("");
+    setError("");
+    const body = { name, brand: brand || null, ingredients: ingredients.split(",") };
+    if (addTo.length === 0) {
+      if (await change("/v1/skin/products", "POST", body)) reset();
+      return;
     }
+    const response = await fetch("/v1/skin/products", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    if (!response?.ok) {
+      setError((response && (await errorOf(response)).message) || "Could not save that. Try again.");
+      return;
+    }
+    const product: Product = await response.json();
+    // Added to the chosen routines every day; days can be changed under Edit routines.
+    const step = { product_id: product.id, days: [] };
+    const next = {
+      morning: addTo.includes("morning") ? [...routines.morning, step] : routines.morning,
+      evening: addTo.includes("evening") ? [...routines.evening, step] : routines.evening,
+    };
+    if (await change("/v1/skin/routines", "PUT", next)) reset();
   }
+
+  const toggle = (routine: Routine) => setAddTo(addTo.includes(routine) ? addTo.filter((r) => r !== routine) : [...addTo, routine]);
 
   return (
     <details>
@@ -336,18 +393,61 @@ function Products({ products, change }: { products: Product[]; change: Change })
           </div>
         </div>
       ))}
-      <form className="stack" onSubmit={add}>
+      <form className="stack routine" onSubmit={add}>
+        <span className="label">Add a product</span>
         <div className="row even">
           <input aria-label="Product" placeholder="Product" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} required />
           <input aria-label="Brand" placeholder="Brand (optional)" value={brand} maxLength={60} onChange={(e) => setBrand(e.target.value)} />
         </div>
-        <input
+        <div className="row even">
+          <button type="button" className="secondary" disabled={finding || name.trim().length < 2} onClick={() => find()}>
+            {finding ? "Finding…" : "Find ingredients"}
+          </button>
+          <label className={`button secondary${finding ? " disabled" : ""}`}>
+            From a photo
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              disabled={finding}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) find(file);
+              }}
+            />
+          </label>
+        </div>
+        <p className="muted small">
+          Find searches the web for the product by name. A photo should show the packaging or ingredient list, never your skin; it is not saved.
+        </p>
+        <textarea
           aria-label="Key ingredients"
           placeholder="Key ingredients, comma separated"
+          rows={2}
           value={ingredients}
           onChange={(e) => setIngredients(e.target.value)}
         />
-        <button type="submit">Add product</button>
+        {lookup && (
+          <p className="muted small">
+            {lookup.fromPhoto
+              ? `Read from your photo by ${lookup.model}.`
+              : lookup.sources.length > 0
+                ? `Found by ${lookup.model} on ${lookup.sources.join(", ")}.`
+                : `From ${lookup.model}'s own knowledge, without a web search.`}{" "}
+            Check them against the packaging before saving.
+          </p>
+        )}
+        <span className="label">Add to routine</span>
+        <div className="chips">
+          {(["morning", "evening"] as Routine[]).map((routine) => (
+            <button key={routine} type="button" className={`chip${addTo.includes(routine) ? " on" : ""}`} onClick={() => toggle(routine)}>
+              {title(routine)}
+            </button>
+          ))}
+        </div>
+        <button type="submit">{addTo.length > 0 ? "Add product to routine" : "Add product"}</button>
+        {error && <p className="error">{error}</p>}
       </form>
     </details>
   );

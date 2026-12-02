@@ -5,6 +5,10 @@ the task's data class, any image is re-encoded without metadata, and the call mu
 calls and cost, counted at its worst case. After it: output is validated
 against the task's schema, and usage is recorded. Logs hold token counts and
 cost only, never prompts or outputs.
+
+Tasks registered with search may use Google Search (search_text). The model
+rarely searches when asked for structured output, so those calls return plain
+text; turn it into structured data with a second, ordinary call_model task.
 """
 
 import logging
@@ -34,6 +38,7 @@ class DataClass(StrEnum):
 class Task:
     data_class: DataClass
     max_output_tokens: int  # includes thinking tokens
+    search: bool = False  # may use Google Search; only through search_text
 
 
 TASKS = {
@@ -43,6 +48,9 @@ TASKS = {
     "skin.summary": Task(DataClass.PERSONAL, max_output_tokens=1024),
     "skin.routine_check": Task(DataClass.PERSONAL, max_output_tokens=1024),
     "skin.ingredient_explain": Task(DataClass.LOW, max_output_tokens=1024),  # only an ingredient name
+    "skin.product_lookup": Task(DataClass.LOW, max_output_tokens=2048, search=True),  # only a product's name and brand
+    "skin.product_notes": Task(DataClass.LOW, max_output_tokens=1024),  # the lookup's own notes, to structure
+    "skin.product_photo": Task(DataClass.PERSONAL, max_output_tokens=1024),  # a photo of a product's packaging
 }
 
 # Approved processors: SELFMAX sends no Class C data to Gemini.
@@ -53,6 +61,8 @@ INPUT_USD_PER_TOKEN = 1.50 / 1_000_000
 OUTPUT_USD_PER_TOKEN = 7.50 / 1_000_000
 
 IMAGE_WORST_TOKENS = 3000  # an image counted generously for the worst-case check
+SEARCH_USD_PER_QUERY = 14 / 1000  # Google Search grounding, counted at the paid rate (ignoring any free allowance)
+SEARCH_WORST_QUERIES = 3
 
 DAILY_CALLS, DAILY_USD = 40, 0.10
 MONTHLY_CALLS, MONTHLY_USD = 600, 2.00
@@ -108,6 +118,26 @@ def call_model[T: BaseModel](task_name: str, system: str, prompt: str, schema: t
     """Run a registered task, optionally with one image. Returns the validated
     output and the model name to record with it. Raises ModelUnavailable, or
     images.InvalidImage for an image that cannot be read."""
+    text, model_name, _ = _call(task_name, system, prompt, schema, image, search=False)
+    try:
+        return schema.model_validate_json(text), model_name
+    except ValidationError:
+        logger.warning("model task=%s returned invalid output", task_name)
+        raise ModelUnavailable("invalid_output")
+
+
+def search_text(task_name: str, system: str, prompt: str) -> tuple[str, str, list[str]]:
+    """Run a search task: the model may use Google Search. Returns its plain-text
+    answer, the model name, and the sites the answer was grounded on (names such
+    as "example.com", not links; empty if it did not search). Raises ModelUnavailable."""
+    if not TASKS[task_name].search:
+        raise ModelUnavailable("not_approved")
+    return _call(task_name, system, prompt, None, None, search=True)
+
+
+def _call(
+    task_name: str, system: str, prompt: str, schema: type[BaseModel] | None, image: bytes | None, search: bool
+) -> tuple[str, str, list[str]]:
     task = TASKS[task_name]
     if task.data_class not in GEMINI_DATA_CLASSES:
         raise ModelUnavailable("not_approved")
@@ -124,6 +154,8 @@ def call_model[T: BaseModel](task_name: str, system: str, prompt: str, schema: t
     # Worst case: a token per character of input, and every output token used.
     worst_input = len(system + prompt) + (IMAGE_WORST_TOKENS if image is not None else 0)
     worst_usd = worst_input * INPUT_USD_PER_TOKEN + task.max_output_tokens * OUTPUT_USD_PER_TOKEN
+    if search:
+        worst_usd += SEARCH_WORST_QUERIES * SEARCH_USD_PER_QUERY
     if (
         daily.calls >= DAILY_CALLS
         or monthly.calls >= MONTHLY_CALLS
@@ -140,24 +172,24 @@ def call_model[T: BaseModel](task_name: str, system: str, prompt: str, schema: t
             contents=[types.Part.from_bytes(data=image, mime_type="image/jpeg"), prompt] if image is not None else prompt,
             config=types.GenerateContentConfig(
                 system_instruction=system,
-                response_mime_type="application/json",
-                response_json_schema=schema.model_json_schema(),
                 max_output_tokens=task.max_output_tokens,
                 thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
+                **({"tools": [types.Tool(google_search=types.GoogleSearch())]} if search else {}),
+                **({"response_mime_type": "application/json", "response_json_schema": schema.model_json_schema()} if schema else {}),
             ),
         )
         usage = response.usage_metadata
         input_tokens = usage.prompt_token_count or 0
         output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
-        cost_usd = input_tokens * INPUT_USD_PER_TOKEN + output_tokens * OUTPUT_USD_PER_TOKEN
+        grounding = response.candidates[0].grounding_metadata if search and response.candidates else None
+        queries = len(grounding.web_search_queries or []) if grounding else 0
+        cost_usd = input_tokens * INPUT_USD_PER_TOKEN + output_tokens * OUTPUT_USD_PER_TOKEN + queries * SEARCH_USD_PER_QUERY
         logger.info(
-            "model task=%s model=%s input_tokens=%d output_tokens=%d cost_usd=%.5f",
-            task_name, config.GEMINI_MODEL, input_tokens, output_tokens, cost_usd,
+            "model task=%s model=%s input_tokens=%d output_tokens=%d search_queries=%d cost_usd=%.5f",
+            task_name, config.GEMINI_MODEL, input_tokens, output_tokens, queries, cost_usd,
         )
-        return schema.model_validate_json(response.text or ""), config.GEMINI_MODEL
-    except ValidationError:
-        logger.warning("model task=%s returned invalid output", task_name)
-        raise ModelUnavailable("invalid_output")
+        sources = [c.web.title for c in (grounding.grounding_chunks or []) if c.web and c.web.title] if grounding else []
+        return response.text or "", config.GEMINI_MODEL, list(dict.fromkeys(sources))
     except Exception as error:
         logger.warning("model task=%s failed: %s", task_name, type(error).__name__)
         raise ModelUnavailable("failed")

@@ -12,8 +12,8 @@ app/
   today.py    # daily overview: asks each agent for recommendations, reports unavailable agents
   platform/   # shared schemas, config, access-token auth, Firestore client, call_model(), image cleaning, recommendations and decisions
   finance/    # Personal CFO summary client, income plan, and investments (NSE and AMFI end-of-day prices)
-  body/       # workouts (splits, log, progression) and meals (Gemini estimate from text or photo, you confirm, daily totals)
-  skin/       # products, ingredient guide and explanations, routines, conflicts, daily log, streaks, check-ins, comparisons, Gemini summary
+  body/       # workouts (exercise list, sets of kg and reps, cardio, splits, progression) and meals (Gemini estimate from text or photo, you confirm, daily totals)
+  skin/       # products (key ingredients found by Gemini with Google Search or read from a packaging photo), ingredient guide and explanations, routines, conflicts, daily log, streaks, check-ins, comparisons, Gemini summary
   growth/     # goals and milestones, weekly priorities, Gemini next-step suggestions on request
 dashboard/    # Next.js static export, built into dashboard/out
 tests/
