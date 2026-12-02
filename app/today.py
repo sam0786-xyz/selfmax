@@ -15,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.body import recommendations as body
 from app.finance import recommendations as finance
+from app.growth import recommendations as growth
 from app.platform import config
 from app.platform.auth import require_access
 from app.platform.recommendations import RecommendationStore, get_recommendation_store, sync
@@ -49,6 +50,7 @@ async def get_today(store: RecommendationStore = Depends(get_recommendation_stor
     answers = await asyncio.gather(
         _ask(Domain.FINANCE, finance.current(today, now), now),
         _ask(Domain.BODY, run_in_threadpool(body.current, today, now), now),
+        _ask(Domain.GROWTH, run_in_threadpool(growth.current, today, now), now),
     )
     proposed = [recommendation for _, found in answers for recommendation in found]
     visible = await run_in_threadpool(sync, store, proposed, now)

@@ -5,6 +5,7 @@ import pytest
 from app.body import recommendations as body
 from app.finance import recommendations as finance
 from app.finance.client import FinanceUnavailable
+from app.growth import recommendations as growth
 from app.platform import recommendations as recs
 from app.platform.recommendations import review
 from app.platform.schemas import Domain, Evidence
@@ -19,7 +20,8 @@ def rec(agent, key):
 
 
 @pytest.fixture
-def store(client):
+def store(client, monkeypatch):
+    monkeypatch.setattr(growth, "current", lambda today, now: [])
     memory = MemoryRecommendations()
     client.app.dependency_overrides[recs.get_recommendation_store] = lambda: memory
     yield memory
@@ -36,12 +38,13 @@ def test_collects_from_every_agent(client, store, monkeypatch):
 
     monkeypatch.setattr(finance, "current", finance_current)
     monkeypatch.setattr(body, "current", lambda today, now: [rec(Domain.BODY, "body.y")])
+    monkeypatch.setattr(growth, "current", lambda today, now: [rec(Domain.GROWTH, "growth.z")])
 
     response = client.get("/v1/today", headers=AUTH)
     assert response.status_code == 200
-    assert sorted(r["title"] for r in response.json()["recommendations"]) == ["body.y", "finance.x"]
-    assert agents(response) == {"finance": "ok", "body": "ok"}
-    assert len(store.stored) == 2
+    assert sorted(r["title"] for r in response.json()["recommendations"]) == ["body.y", "finance.x", "growth.z"]
+    assert agents(response) == {"finance": "ok", "body": "ok", "growth": "ok"}
+    assert len(store.stored) == 3
 
 
 def test_one_agent_failing_does_not_hide_the_others(client, store, monkeypatch):
@@ -54,13 +57,13 @@ def test_one_agent_failing_does_not_hide_the_others(client, store, monkeypatch):
     monkeypatch.setattr(finance, "current", finance_down)
     monkeypatch.setattr(body, "current", lambda today, now: [rec(Domain.BODY, "body.y")])
     response = client.get("/v1/today", headers=AUTH)
-    assert agents(response) == {"finance": "down", "body": "ok"}
+    assert agents(response) == {"finance": "down", "body": "ok", "growth": "ok"}
     assert [r["title"] for r in response.json()["recommendations"]] == ["body.y"]
 
     monkeypatch.setattr(body, "current", body_down)
     response = client.get("/v1/today", headers=AUTH)
     assert response.status_code == 200
-    assert agents(response) == {"finance": "down", "body": "down"}
+    assert agents(response) == {"finance": "down", "body": "down", "growth": "ok"}
 
 
 def test_requires_access(client, store):
