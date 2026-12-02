@@ -69,13 +69,27 @@ class TestClient:
             cfo_transport(summary_status=503),  # CFO not configured for SELFMAX
             cfo_transport(summary_status=403),  # wrong service account
             cfo_transport(summary_body={**SUMMARY, "schema_version": 2}),  # contract changed
-            cfo_transport(summary_body={**SUMMARY, "transactions": []}),  # unexpected field
             cfo_transport(summary_body={"oops": True}),
         ],
     )
     def test_failures_are_unavailable(self, configured, transport):
         with pytest.raises(FinanceUnavailable):
             fetch(transport)
+
+    def test_unknown_fields_are_ignored_and_their_names_logged(self, configured, caplog):
+        card = {
+            "available_limit": 900,
+            "available_limit_at": "2026-01-05T10:00:00+05:30",
+            "spent_this_month": 100,
+            "tracking_since": "2026-01-01T09:00:00+05:30",
+            "last_merchant": "ACME STORE",
+        }
+        summary = fetch(cfo_transport(summary_body={**SUMMARY, "transactions": [{"amount": 123}], "card": card}))
+
+        assert summary.current_balance == 4200 and summary.card.available_limit == 900
+        assert "transactions" not in summary.model_dump() and "last_merchant" not in summary.model_dump()["card"]
+        assert "fields this version ignores: transactions, card.last_merchant" in caplog.text
+        assert "123" not in caplog.text and "ACME" not in caplog.text
 
     def test_network_error_is_unavailable(self, configured):
         def handler(request):

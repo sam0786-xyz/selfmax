@@ -36,6 +36,8 @@ cd dashboard && npm ci && npm run build && cd ..
 SELFMAX_ACCESS_TOKEN=dev-token uv run uvicorn app.main:app --reload
 ```
 
+Back up a Firestore database to an encrypted file in `~/selfmax-backups` with `uv run python scripts/firestore_backup.py backup --project <project>` (see [Backups and recovery](docs/ARCHITECTURE.md#backups-and-recovery)).
+
 Open http://localhost:8000 and sign in with the token. Finance shows as unavailable locally: the CFO client gets its ID token from the Cloud Run metadata server. Workouts need Firestore: locally, run `gcloud auth application-default login` and set `GOOGLE_CLOUD_PROJECT`, or they show as unavailable.
 
 ## Configuration

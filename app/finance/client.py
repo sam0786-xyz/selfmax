@@ -3,15 +3,22 @@
 Authenticates with a Google ID token from the Cloud Run metadata server, so it
 only works when deployed (or wherever a metadata server is available). Any
 failure is reported as FinanceUnavailable; callers show Finance as unavailable.
+
+Fields this version does not know are ignored, so the CFO can add a field to
+contract v1 before SELFMAX is updated; their names (never values) are logged,
+so a field that should not be sent is noticed.
 """
 
+import json
+import logging
 from typing import Literal
 
 import httpx
-from pydantic import AwareDatetime, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 
 from app.platform import config
-from app.platform.schemas import StrictModel
+
+logger = logging.getLogger("selfmax")
 
 METADATA_IDENTITY_URL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity"
 METADATA_TIMEOUT_S = 2
@@ -22,7 +29,11 @@ class FinanceUnavailable(Exception):
     pass
 
 
-class CardSummary(StrictModel):
+class _Contract(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+class CardSummary(_Contract):
     """Credit card totals from the card's purchase alerts. Card purchases are not in spending_by_category."""
 
     available_limit: int  # from the newest alert
@@ -31,7 +42,7 @@ class CardSummary(StrictModel):
     tracking_since: AwareDatetime  # the oldest alert the CFO has read: earlier purchases are unknown
 
 
-class FinanceSummary(StrictModel):
+class FinanceSummary(_Contract):
     """Contract v1 of GET /v1/selfmax/finance-summary (see docs/ARCHITECTURE.md)."""
 
     schema_version: Literal[1]
@@ -63,8 +74,19 @@ async def fetch_summary(transport: httpx.AsyncBaseTransport | None = None) -> Fi
                 timeout=CFO_TIMEOUT_S,
             )
             response.raise_for_status()
-            return FinanceSummary.model_validate_json(response.content)
+            summary = FinanceSummary.model_validate_json(response.content)
     except (httpx.HTTPError, ValidationError) as exc:
         # Exception type and status only: never response bodies or tokens.
         status = getattr(getattr(exc, "response", None), "status_code", None)
         raise FinanceUnavailable(f"{type(exc).__name__}{f' {status}' if status else ''}") from exc
+    unknown = _unknown_fields(json.loads(response.content))
+    if unknown:
+        logger.warning("CFO summary has fields this version ignores: %s", ", ".join(unknown))
+    return summary
+
+
+def _unknown_fields(data: dict) -> list[str]:
+    unknown = sorted(set(data) - FinanceSummary.model_fields.keys())
+    if isinstance(data.get("card"), dict):
+        unknown += sorted(f"card.{name}" for name in set(data["card"]) - CardSummary.model_fields.keys())
+    return unknown
