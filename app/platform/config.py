@@ -2,6 +2,9 @@
 
 import os
 
+# SELFMAX is single-user: the owner recorded on every record.
+OWNER = "me"
+
 # Private access token for the dashboard and iPhone Shortcuts.
 ACCESS_TOKEN = os.environ.get("SELFMAX_ACCESS_TOKEN")
 
