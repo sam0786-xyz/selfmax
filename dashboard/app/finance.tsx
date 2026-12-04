@@ -666,7 +666,7 @@ type ParentsView = { held: number; owed: number; with_you: number; owed_since: s
 
 const PARENTS_KINDS: { kind: ParentsKind; label: string; sign: 1 | -1; hint: string }[] = [
   { kind: "received", label: "They gave", sign: 1, hint: "e.g. Kept for them" },
-  { kind: "household", label: "Household", sign: -1, hint: "What they asked you to pay for" },
+  { kind: "household", label: "Household", sign: -1, hint: "What and where, e.g. Groceries at the market" },
   { kind: "used", label: "I used", sign: -1, hint: "What you took it for" },
   { kind: "repaid", label: "I put back", sign: 1, hint: "e.g. From salary" },
   { kind: "gave_back", label: "Gave back", sign: -1, hint: "e.g. Sent to mother" },
@@ -680,6 +680,7 @@ export function ParentsMoneyCard() {
   const [on, setOn] = useState(localToday);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [show, setShow] = useState<ParentsKind | "all">("all");
 
   const load = useCallback(async () => {
     const response = await fetch("/v1/finance/parents", { credentials: "same-origin" }).catch(() => null);
@@ -718,6 +719,7 @@ export function ParentsMoneyCard() {
   }
 
   const chosen = PARENTS_KINDS.find((k) => k.kind === kind)!;
+  const shown = show === "all" ? view.entries : view.entries.filter((e) => e.kind === show);
   return (
     <section className="card">
       <h2>Parents&apos; money</h2>
@@ -780,8 +782,21 @@ export function ParentsMoneyCard() {
       {view.entries.length > 0 && (
         <details>
           <summary>Entries ({view.entries.length})</summary>
+          <div className="chips">
+            {[{ kind: "all" as const, label: "All" }, ...PARENTS_KINDS].map((k) => (
+              <button key={k.kind} type="button" className={`chip${show === k.kind ? " on" : ""}`} onClick={() => setShow(k.kind)}>
+                {k.label}
+              </button>
+            ))}
+          </div>
+          {show !== "all" && (
+            <p className="small">
+              {PARENTS_KINDS.find((k) => k.kind === show)!.label}: {inr.format(shown.reduce((sum, e) => sum + e.amount, 0))} in {shown.length}{" "}
+              {shown.length === 1 ? "entry" : "entries"}. On hand now: {inr.format(view.with_you)}.
+            </p>
+          )}
           <ul className="rows">
-            {view.entries.map((e) => {
+            {shown.map((e) => {
               const k = PARENTS_KINDS.find((x) => x.kind === e.kind)!;
               return (
                 <li key={e.id}>
