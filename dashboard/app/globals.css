@@ -1,50 +1,50 @@
-/* Design tokens from today_dashboard.html (a Material-style green palette), light and dark by system setting. */
+/* SELFMAX: a private daily check-in. Warm graphite neutrals, one ember accent for the thing to do now,
+   Instrument Sans for the interface and Instrument Serif for page titles. Light and dark follow the system. */
 :root {
   color-scheme: light dark;
-  --surface: #f6fbf4;
+  --surface: #f7f6f3;
   --card: #ffffff;
-  --card-low: #f1f5ef;
-  --card-high: #e5e9e3;
-  --text: #181d19;
-  --muted: #3f4942;
-  --faint: #6f7a71;
-  --border: #bec9bf;
-  --primary: #005f3a;
+  --card-low: #f2f1ed;
+  --card-high: #e9e7e2;
+  --text: #1c1a17;
+  --muted: #57534c;
+  --faint: #7a756d;
+  --border: rgba(28, 26, 23, 0.1);
+  --primary: #b4520c;
   --on-primary: #ffffff;
-  --tag: #c4e8cf;
-  --on-tag: #2c4b37;
-  --high: #89383e;
-  --high-tag: #ffdad9;
-  --on-high-tag: #6f2128;
-  --error: #ba1a1a;
+  --primary-soft: rgba(180, 82, 12, 0.1);
+  --positive: #16803c;
+  --high: #c2352b;
+  --error: #c2352b;
+  --shadow: 0 1px 2px rgba(28, 26, 23, 0.05);
 
-  --radius-card: 20px;
-  --radius-field: 12px;
-  --tabbar: 64px;
+  --radius-card: 14px;
+  --radius-field: 10px;
+  --radius-small: 6px;
+  --tabbar: 60px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --font-display: var(--font-outfit), system-ui, sans-serif;
-  --font-body: var(--font-hanken), system-ui, -apple-system, sans-serif;
-  --font-mono: var(--font-red-hat-mono), ui-monospace, monospace;
+  --font-body: var(--font-sans), system-ui, -apple-system, sans-serif;
+  --font-title: var(--font-serif), Georgia, serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --surface: #101411;
-    --card: #1c211d;
-    --card-low: #181d19;
-    --card-high: #262b27;
-    --text: #dfe4de;
-    --muted: #bec9bf;
-    --faint: #88938a;
-    --border: #3f4942;
-    --primary: #80d9a5;
-    --on-primary: #003921;
-    --tag: #30503d;
-    --on-tag: #c4e8cf;
-    --high: #ffb3b5;
-    --high-tag: #5d161f;
-    --on-high-tag: #ffdad9;
-    --error: #ffb4ab;
+    --surface: #121110;
+    --card: #1a1917;
+    --card-low: #161514;
+    --card-high: #262421;
+    --text: #ecebe7;
+    --muted: #a8a59e;
+    --faint: #858179;
+    --border: rgba(236, 235, 231, 0.09);
+    --primary: #f0a24f;
+    --on-primary: #1f1306;
+    --primary-soft: rgba(240, 162, 79, 0.12);
+    --positive: #4cc38a;
+    --high: #f0786d;
+    --error: #f0786d;
+    --shadow: none;
   }
 }
 
@@ -66,31 +66,34 @@ body {
 h1,
 h2,
 h3 {
-  font-family: var(--font-display);
   margin: 0;
+  font-weight: 600;
 }
 
 h2 {
-  font-size: 20px;
-  line-height: 26px;
-  font-weight: 600;
-  letter-spacing: -0.25px;
+  font-size: 17px;
+  line-height: 24px;
 }
 
 h3 {
   font-size: 17px;
-  line-height: 22px;
-  font-weight: 600;
+  line-height: 24px;
+  text-wrap: balance;
 }
 
 p {
   margin: 0;
 }
 
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
 /* --- App shell: header, screen, tab bar --- */
 
 .app {
-  max-width: 28rem;
+  max-width: 30rem;
   margin: 0 auto;
   min-height: 100dvh;
 }
@@ -101,35 +104,35 @@ p {
   z-index: 20;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
+  padding: max(16px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 12px max(20px, env(safe-area-inset-left));
 }
 
 .app-header .date {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
+  display: block;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--muted);
-  text-transform: uppercase;
 }
 
+/* The signature: page titles set like the heading of a journal page. */
 .app-header h1 {
-  font-size: 28px;
-  line-height: 34px;
-  font-weight: 700;
-  letter-spacing: -0.5px;
+  font-family: var(--font-title);
+  font-size: 34px;
+  line-height: 40px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
 }
 
 .screen {
   display: flex;
   flex-direction: column;
-  gap: 24px;
-  padding: 16px max(16px, env(safe-area-inset-right)) calc(var(--tabbar) + 24px + env(safe-area-inset-bottom))
+  gap: 32px;
+  padding: 20px max(16px, env(safe-area-inset-right)) calc(var(--tabbar) + 32px + env(safe-area-inset-bottom))
     max(16px, env(safe-area-inset-left));
 }
 
 .screen > .stack {
-  gap: 16px;
+  gap: 12px;
 }
 
 .tabbar {
@@ -138,11 +141,11 @@ p {
   left: 0;
   right: 0;
   z-index: 30;
-  max-width: 28rem;
+  max-width: 30rem;
   margin: 0 auto;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  background: var(--card);
+  background: var(--surface);
   border-top: 1px solid var(--border);
   padding: 4px 4px env(safe-area-inset-bottom);
 }
@@ -152,26 +155,23 @@ p {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  min-height: 56px;
-  color: var(--muted);
+  gap: 4px;
+  min-height: 52px;
+  color: var(--faint);
   text-decoration: none;
-  font-size: 11px;
-  line-height: 14px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  touch-action: manipulation;
+  transition: color 140ms var(--ease);
 }
 
 .tabbar a[aria-current="page"] {
-  color: var(--primary);
+  color: var(--text);
 }
 
 .tabbar a[aria-current="page"] .icon {
-  background: var(--tag);
-  color: var(--on-tag);
-  border-radius: 999px;
-  padding: 2px 14px;
-  box-sizing: content-box;
+  color: var(--primary);
 }
 
 .section-head {
@@ -182,9 +182,8 @@ p {
 }
 
 .count {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--primary);
+  font-size: 13px;
+  color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
 
@@ -194,6 +193,7 @@ p {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
+  box-shadow: var(--shadow);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -212,20 +212,19 @@ p {
 .error {
   color: var(--error);
   font-size: 14px;
+  line-height: 20px;
 }
 
 .label {
   color: var(--muted);
   font-size: 13px;
-  line-height: 18px;
-  font-weight: 500;
+  line-height: 20px;
 }
 
 .value {
-  font-family: var(--font-mono);
   font-size: 22px;
   line-height: 28px;
-  font-weight: 600;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
@@ -238,6 +237,7 @@ p {
 .stats div {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .stats.four {
@@ -247,7 +247,7 @@ p {
 
 .stats.four .value {
   font-size: 17px;
-  line-height: 22px;
+  line-height: 24px;
 }
 
 .stack {
@@ -277,23 +277,28 @@ p {
 .rows li {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 0;
+  gap: 12px;
+  padding: 10px 0;
   border-bottom: 1px solid var(--border);
   font-variant-numeric: tabular-nums;
+}
+
+.categories li:last-child,
+.rows li:last-child {
+  border-bottom: 0;
 }
 
 .workout,
 .item,
 .routine {
-  padding: 10px 0;
+  padding: 12px 0;
   border-bottom: 1px solid var(--border);
 }
 
 .item {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .workout-head {
@@ -303,23 +308,42 @@ p {
   gap: 8px;
 }
 
+/* Quiet text labels, not pills. */
 .tag {
   display: inline-flex;
   width: fit-content;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--tag);
-  color: var(--on-tag);
-  font-size: 11px;
-  line-height: 14px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--muted);
 }
 
 .tag.high {
-  background: var(--high-tag);
-  color: var(--on-high-tag);
+  color: var(--high);
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--muted);
+}
+
+.urgent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--high);
+}
+
+.urgent::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 /* --- Collapsible sections --- */
@@ -332,9 +356,9 @@ details > summary {
   min-height: 44px;
   padding: 10px 28px 10px 0;
   cursor: pointer;
-  font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
+  touch-action: manipulation;
 }
 
 details > summary::-webkit-details-marker {
@@ -344,14 +368,14 @@ details > summary::-webkit-details-marker {
 details > summary::after {
   content: "";
   position: absolute;
-  right: 8px;
+  right: 6px;
   top: 50%;
-  width: 8px;
-  height: 8px;
-  border-right: 2px solid var(--faint);
-  border-bottom: 2px solid var(--faint);
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--faint);
+  border-bottom: 1.5px solid var(--faint);
   transform: translateY(-75%) rotate(45deg);
-  transition: transform 120ms ease-out;
+  transition: transform 160ms var(--ease);
 }
 
 details[open] > summary::after {
@@ -362,8 +386,8 @@ details > summary.small,
 details.goal details > summary,
 .item details > summary,
 .workout details > summary {
-  font-family: var(--font-body);
   font-size: 15px;
+  font-weight: 500;
 }
 
 /* --- Inputs and buttons --- */
@@ -380,13 +404,15 @@ textarea {
   border-radius: var(--radius-field);
   background: var(--card-low);
   color: var(--text);
+  transition: border-color 140ms var(--ease);
 }
 
 input:focus,
 select:focus,
 textarea:focus {
-  outline: 2px solid var(--primary);
-  outline-offset: -1px;
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
 }
 
 button,
@@ -397,16 +423,21 @@ label.button {
   min-height: 44px;
   padding: 10px 16px;
   border: 1px solid var(--primary);
-  border-radius: 999px;
+  border-radius: var(--radius-field);
   background: var(--primary);
   color: var(--on-primary);
   cursor: pointer;
-  transition: opacity 120ms ease-out, transform 120ms ease-out;
+  touch-action: manipulation;
+  transition:
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease),
+    opacity 140ms var(--ease),
+    transform 140ms var(--ease);
 }
 
 button:active:not(:disabled),
 label.button:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 label.button {
@@ -417,7 +448,17 @@ label.button {
 
 button:disabled,
 label.button.disabled {
-  opacity: 0.5;
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* A faded accent reads as a muddy brown: a disabled main button turns neutral instead. */
+button:disabled:not(.secondary, .text, .link, .chip, .pick),
+label.button.disabled:not(.secondary) {
+  opacity: 1;
+  background: var(--card-high);
+  border-color: var(--card-high);
+  color: var(--faint);
 }
 
 button.secondary,
@@ -431,7 +472,8 @@ button.text {
   background: none;
   border-color: transparent;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 15px;
+  font-weight: 500;
   padding: 10px 8px;
 }
 
@@ -442,6 +484,7 @@ button.link {
   margin: -8px -6px;
   background: none;
   border: 0;
+  border-radius: var(--radius-small);
   color: var(--error);
   font-size: 14px;
   font-weight: 500;
@@ -463,10 +506,10 @@ button.link.quiet {
 }
 
 .chip {
-  min-height: 40px;
-  padding: 8px 14px;
+  min-height: 36px;
+  padding: 6px 12px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-field);
   background: var(--card);
   color: var(--text);
   font-size: 14px;
@@ -474,9 +517,9 @@ button.link.quiet {
 }
 
 .chip.on {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--on-primary);
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--surface);
 }
 
 .chips.days {
@@ -508,7 +551,7 @@ button.link.quiet {
 .numbers {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
+  gap: 8px;
 }
 
 .numbers label {
@@ -520,51 +563,88 @@ details.goal {
   border-bottom: 1px solid var(--border);
 }
 
-/* --- Today: recommendations --- */
+/* --- Today: suggestions --- */
 
 .rec {
-  gap: 10px;
+  gap: 8px;
 }
 
-.rec.high {
-  border-color: var(--high);
+.rec h3 {
+  font-size: 19px;
+  line-height: 26px;
 }
 
-.rec details > summary {
-  display: flex;
+.rec .actions {
+  margin-top: 4px;
+}
+
+.why-toggle > summary {
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-height: 36px;
   padding: 0;
-  color: var(--primary);
-  font-family: var(--font-body);
-  font-size: 13px;
+  color: var(--muted);
+  font-size: 14px;
   font-weight: 500;
 }
 
-.rec details > summary::after {
+.why-toggle > summary::after {
   position: static;
-  margin: -4px 0 0 4px;
+  margin: -3px 0 0 2px;
   transform: rotate(45deg);
-  border-color: var(--primary);
 }
 
-.rec details[open] > summary::after {
-  margin-top: 4px;
+.why-toggle[open] > summary::after {
+  margin-top: 3px;
   transform: rotate(225deg);
 }
 
-.rec .why {
+.why {
   margin-top: 4px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-radius: var(--radius-field);
   background: var(--card-low);
-  border: 1px solid var(--border);
 }
 
-.rec .why ul {
-  margin: 4px 0 0;
+.why ul {
+  margin: 6px 0 0;
   padding-left: 18px;
+}
+
+/* The other suggestions: one list, each row opens in place. */
+.card.list {
+  padding: 0 16px;
+  gap: 0;
+}
+
+.rec-row {
+  border-bottom: 1px solid var(--border);
+}
+
+.rec-row:last-child {
+  border-bottom: 0;
+}
+
+.rec-row > summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 28px 12px 0;
+  font-weight: 500;
+}
+
+.rec-title {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 500;
+}
+
+.rec-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 0 16px;
 }
 
 .actions {
@@ -584,7 +664,7 @@ details.goal {
   gap: 8px;
   padding: 8px 8px 8px 14px;
   border-radius: var(--radius-field);
-  background: var(--card-low);
+  background: var(--card);
   border: 1px solid var(--border);
   color: var(--muted);
 }
@@ -603,10 +683,10 @@ details.goal {
 }
 
 .empty .icon {
-  color: var(--primary);
+  color: var(--positive);
 }
 
-/* --- Today: domain tiles --- */
+/* --- Today: area tiles --- */
 
 .tiles {
   display: grid;
@@ -623,6 +703,7 @@ details.goal {
   border-radius: var(--radius-card);
   background: var(--card);
   border: 1px solid var(--border);
+  box-shadow: var(--shadow);
   color: inherit;
   text-decoration: none;
   min-width: 0;
@@ -635,41 +716,37 @@ details.goal {
 .tile-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-family: var(--font-display);
-  font-size: 17px;
-  font-weight: 600;
-  color: inherit;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--muted);
   text-decoration: none;
 }
 
 .tile-head .icon {
-  color: var(--primary);
+  color: var(--faint);
 }
 
 .tile-head .icon:last-child {
   margin-left: auto;
-  color: var(--faint);
 }
 
 .tile-value {
-  font-family: var(--font-mono);
-  font-size: 20px;
-  line-height: 26px;
-  font-weight: 600;
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .tile-value.text {
-  font-size: 15px;
-  line-height: 20px;
+  font-size: 17px;
+  line-height: 24px;
 }
 
 .tile-sub {
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
+  font-size: 13px;
+  line-height: 18px;
   color: var(--muted);
 }
 
@@ -691,6 +768,10 @@ details.goal {
   gap: 2px;
 }
 
+.row-link .tile-head {
+  color: var(--text);
+}
+
 .row-link > .icon {
   color: var(--faint);
 }
@@ -700,11 +781,11 @@ details.goal {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 44px;
-  height: 44px;
-  border-radius: 999px;
-  background: var(--tag);
-  color: var(--on-tag);
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-field);
+  background: var(--card-low);
+  color: var(--muted);
 }
 
 /* A link that looks like a secondary button (the tile actions that open a screen). */
@@ -716,11 +797,17 @@ details.goal {
   min-height: 40px;
   padding: 8px 12px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-field);
   color: var(--text);
   text-decoration: none;
   font-size: 14px;
   font-weight: 600;
+  touch-action: manipulation;
+  transition: transform 140ms var(--ease);
+}
+
+.button-link:active {
+  transform: scale(0.97);
 }
 
 .tile button {
@@ -733,15 +820,15 @@ details.goal {
 
 .skeleton span {
   display: block;
-  height: 14px;
-  border-radius: 7px;
+  height: 12px;
+  border-radius: var(--radius-small);
   background: var(--card-high);
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: pulse 1.4s ease-in-out infinite;
 }
 
 .skeleton span:first-child {
   width: 40%;
-  height: 18px;
+  height: 16px;
 }
 
 .skeleton span:last-child {
@@ -750,13 +837,16 @@ details.goal {
 
 @keyframes pulse {
   50% {
-    opacity: 0.5;
+    opacity: 0.55;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .skeleton span {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }
 
@@ -793,7 +883,7 @@ button.pick {
 /* --- Body: exercise rows with one line per set --- */
 
 .exercise {
-  padding: 10px 0;
+  padding: 12px 0;
   border-bottom: 1px solid var(--border);
 }
 
@@ -802,4 +892,27 @@ button.pick {
   grid-template-columns: 48px 1fr 1fr 32px;
   align-items: center;
   gap: 8px;
+}
+
+/* --- Wide screens: two columns instead of a phone-width strip --- */
+
+@media (min-width: 900px) {
+  .app,
+  .tabbar {
+    max-width: 64rem;
+  }
+
+  .app-header {
+    padding-left: 32px;
+    padding-right: 32px;
+  }
+
+  .screen {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+    gap: 24px;
+    padding-left: 32px;
+    padding-right: 32px;
+  }
 }

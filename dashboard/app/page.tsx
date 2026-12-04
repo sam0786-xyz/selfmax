@@ -88,7 +88,7 @@ export default function Home() {
   useEffect(() => {
     const sync = () => {
       setTab(tabFromHash());
-      setDate(new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }));
+      setDate(new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" }));
       window.scrollTo(0, 0);
     };
     sync();
@@ -224,7 +224,7 @@ function FinanceCard({ finance }: { finance: Extract<Finance, { state: "ready" |
 
       <details>
         <summary>
-          Spending in {summary.month}: {inr.format(total)}
+          Spending in {new Date(`${summary.month}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long" })}: {inr.format(total)}
           {!summary.spending_complete && <span className="muted"> (partial)</span>}
         </summary>
         {categories.length === 0 ? (
@@ -246,7 +246,10 @@ function FinanceCard({ finance }: { finance: Extract<Finance, { state: "ready" |
         <p className="muted small">The CFO no longer holds every transaction from this month, so totals may be low.</p>
       )}
       <p className="muted small">
-        Updated {summary.data_updated_at ? new Date(summary.data_updated_at).toLocaleString("en-IN") : "unknown"}
+        Updated{" "}
+        {summary.data_updated_at
+          ? new Date(summary.data_updated_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
+          : "unknown"}
       </p>
     </section>
   );
