@@ -11,8 +11,11 @@ FROM python:3.13-slim
 COPY --from=ghcr.io/astral-sh/uv:0.12 /uv /usr/local/bin/uv
 WORKDIR /srv
 COPY pyproject.toml uv.lock ./
+# Compiled at build time: the container runs as nobody, so imports could never be cached and each cold start recompiled them.
+ENV UV_COMPILE_BYTECODE=1
 RUN uv sync --locked --no-dev --no-install-project
 COPY app/ app/
+RUN .venv/bin/python -m compileall -q app
 COPY --from=dashboard /dashboard/out dashboard/out
 ENV PATH="/srv/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 USER nobody

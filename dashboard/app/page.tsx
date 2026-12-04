@@ -60,14 +60,29 @@ function tabFromHash(): Tab {
   return TABS.find((t) => t.tab === hash)?.tab ?? "today";
 }
 
+// Remembers only that this browser signed in before (never the token), so the app can show its tabs
+// at once instead of waiting for the finance summary, which waits for the CFO. A 401 clears it.
+const SIGNED_IN = "selfmax.signed-in";
+
 export default function Home() {
   const [finance, setFinance] = useState<Finance>({ state: "loading" });
+  const [signedInBefore, setSignedInBefore] = useState(false);
   const [tab, setTab] = useState<Tab>("today");
   const [date, setDate] = useState("");
-  const refresh = useCallback(() => loadFinance().then(setFinance), []);
+  const refresh = useCallback(
+    () =>
+      loadFinance().then((result) => {
+        if (result.state === "signed-out") localStorage.removeItem(SIGNED_IN);
+        else localStorage.setItem(SIGNED_IN, "1");
+        setFinance(result);
+      }),
+    [],
+  );
 
   useEffect(() => {
+    setSignedInBefore(localStorage.getItem(SIGNED_IN) === "1");
     refresh();
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   }, [refresh]);
 
   useEffect(() => {
@@ -81,7 +96,7 @@ export default function Home() {
     return () => window.removeEventListener("hashchange", sync);
   }, []);
 
-  const signedIn = finance.state === "ready" || finance.state === "unavailable";
+  const signedIn = finance.state === "ready" || finance.state === "unavailable" || (finance.state === "loading" && signedInBefore);
   const title = signedIn ? TABS.find((t) => t.tab === tab)?.label : "SELFMAX";
 
   return (
@@ -91,7 +106,7 @@ export default function Home() {
         <h1>{title}</h1>
       </header>
       <main className="screen">
-        {finance.state === "loading" && (
+        {finance.state === "loading" && !signedInBefore && (
           <>
             <Skeleton lines={4} />
             <Skeleton />
@@ -101,7 +116,7 @@ export default function Home() {
         {signedIn && tab === "today" && (
           <>
             <UpNext />
-            <Tiles finance={finance.state === "ready" ? finance : { state: "unavailable" }} />
+            <Tiles finance={finance.state === "ready" || finance.state === "loading" ? finance : { state: "unavailable" }} />
           </>
         )}
         {signedIn && tab === "body" && <BodyCard />}
@@ -114,7 +129,7 @@ export default function Home() {
         )}
         {signedIn && tab === "more" && (
           <>
-            <FinanceCard finance={finance} />
+            {finance.state === "loading" ? <Skeleton lines={4} /> : <FinanceCard finance={finance} />}
             <ParentsMoneyCard />
             <InvestmentsCard />
             <GrowthCard />

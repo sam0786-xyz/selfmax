@@ -3,7 +3,7 @@ amounts here are made up; the market files are small synthetic copies of the rea
 
 import io
 import zipfile
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -266,6 +266,18 @@ class TestHoldings:
         offline(monkeypatch)
         stock = client.get("/v1/finance/portfolio", headers=AUTH).json()["holdings"][0]
         assert stock["price"] == {"price": 100.5, "as_of": "2026-12-02", "source": "nse"}
+
+    def test_recently_saved_prices_skip_the_download(self, client, store, monkeypatch):
+        add(client, STOCK)
+        client.get("/v1/finance/portfolio", headers=AUTH)
+        calls = []
+        monkeypatch.setattr(prices, "_kept", {})  # a new instance
+        monkeypatch.setattr(prices, "download", lambda url: calls.append(url) or BHAV)
+        assert client.get("/v1/finance/portfolio", headers=AUTH).json()["holdings"][0]["price"]["price"] == 100.5
+        assert calls == []
+        monkeypatch.setattr(routes, "_now", lambda: NOW + timedelta(hours=2))
+        client.get("/v1/finance/portfolio", headers=AUTH)
+        assert calls  # an hour later it checks again
 
     def test_newer_manual_price_wins(self, client, store):
         add(client, {**STOCK, "manual_price": 90, "manual_price_on": "2026-12-01"})
