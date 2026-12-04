@@ -894,6 +894,28 @@ button.pick {
   gap: 8px;
 }
 
+/* Last session and the suggested next weight, under the exercise name. */
+.hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  row-gap: 4px;
+}
+
+.small.accent {
+  color: var(--primary);
+}
+
+/* Weekly check-in: two numbers side by side, then the change since last time. */
+.change {
+  font-variant-numeric: tabular-nums;
+}
+
+.rows .change {
+  text-align: right;
+}
+
 /* --- Wide screens: two columns instead of a phone-width strip --- */
 
 @media (min-width: 900px) {

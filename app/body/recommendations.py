@@ -6,8 +6,9 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from app.body.checkins import DUE_DAYS, CheckIn
 from app.body.meals import DayTotals, Meal, Targets, daily_totals
-from app.body.store import get_meal_store, get_store, get_targets_store
+from app.body.store import get_checkin_store, get_meal_store, get_store, get_targets_store
 from app.body.workouts import Workout, exercise_key, split_label, summarize_splits
 from app.platform.recommendations import review
 from app.platform.schemas import Domain, Evidence, Recommendation
@@ -25,7 +26,8 @@ def current(today: date, now: datetime) -> list[Recommendation]:
     """Recommendations from the stored records."""
     workouts = get_store().recent(WORKOUT_WINDOW)
     meals = get_meal_store().recent(MEAL_WINDOW)
-    return propose(workouts, meals, get_targets_store().get(), today, now)
+    checkins = get_checkin_store().recent(1)
+    return propose(workouts, meals, get_targets_store().get(), today, now) + weekly_checkin(checkins, workouts, today, now)
 
 
 def propose(workouts: list[Workout], meals: list[Meal], targets: Targets, today: date, now: datetime) -> list[Recommendation]:
@@ -138,6 +140,27 @@ def _progression_stalls(workouts: list[Workout], today: date, now: datetime) -> 
             )
         )
     return recommendations
+
+
+def weekly_checkin(checkins: list[CheckIn], workouts: list[Workout], today: date, now: datetime) -> list[Recommendation]:
+    """A reminder once a week to take the progress photos and log weight and waist.
+    Keyed by ISO week, so dismissing it hides it until next week."""
+    year, week, _ = today.isocalendar()
+    key = f"body.weekly_checkin:{year}-W{week:02d}"
+    summary = "Take front, side and back photos in the same light and pose, then log your weight and waist in Body."
+    last = checkins[0] if checkins else None
+    if last is not None:
+        days = (today - last.checked_on).days
+        if days < DUE_DAYS:
+            return []
+        evidence = Evidence(source=f"body/checkins/{last.id}", description=f"Last check-in on {last.checked_on:%d %b}")
+        return [review(Domain.BODY, key, "Weekly progress check-in", summary, f"Your last check-in was {days} days ago.", [evidence], now)]
+    if not workouts:
+        return []  # nothing to track yet
+    first = min(workouts, key=lambda w: w.performed_on)
+    evidence = Evidence(source=f"body/workouts/{first.id}", description=f"Training logged since {first.performed_on:%d %b}")
+    rationale = "Weekly photos and measurements show whether the training and meals are working, and when to change the loads."
+    return [review(Domain.BODY, key, "Start weekly progress check-ins", summary, rationale, [evidence], now)]
 
 
 def _run_before(today: date, totals: dict[date, DayTotals], off_target) -> list[DayTotals]:

@@ -1,4 +1,4 @@
-"""Body API: workouts (history, splits, progression) and meals (estimate, confirm, daily totals)."""
+"""Body API: workouts (history, splits, progression), weekly progress check-ins, and meals (estimate, confirm, daily totals)."""
 
 import base64
 import binascii
@@ -8,10 +8,11 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
-from app.body import meals
+from app.body import checkins, meals
+from app.body.checkins import CheckIn, CheckInIn
 from app.body.exercises import CATALOGUE, CatalogueEntry
 from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto, Targets
-from app.body.store import DatedStore, TargetsStore, get_meal_store, get_store, get_targets_store
+from app.body.store import DatedStore, TargetsStore, get_checkin_store, get_meal_store, get_store, get_targets_store
 from app.body.workouts import (
     SCHEMA_VERSION,
     ExerciseProgress,
@@ -84,6 +85,37 @@ def list_splits(store: DatedStore[Workout] = Depends(get_store)) -> dict[str, Sp
 def delete_workout(workout_id: str = Path(pattern=RECORD_ID), store: DatedStore[Workout] = Depends(get_store)) -> None:
     if not store.delete(workout_id):
         raise HTTPException(status_code=404, detail="Workout not found.")
+
+
+# --- Weekly progress check-ins ---
+
+
+@router.post("/checkins", status_code=201)
+def create_checkin(body: CheckInIn, store: DatedStore[CheckIn] = Depends(get_checkin_store)) -> CheckIn:
+    if body.checked_on > datetime.now(config.LOCAL_TZ).date():
+        raise HTTPException(status_code=422, detail="That date is in the future.")
+    checkin = CheckIn(
+        id=uuid.uuid4().hex,
+        domain=Domain.BODY,
+        owner=config.OWNER,
+        schema_version=checkins.SCHEMA_VERSION,
+        provenance=Provenance.USER_ENTERED,
+        created_at=datetime.now(UTC),
+        **{**body.model_dump(), "notes": (body.notes or "").strip() or None},
+    )
+    store.add(checkin)
+    return checkin
+
+
+@router.get("/checkins")
+def list_checkins(limit: int = Query(default=26, ge=1, le=200), store: DatedStore[CheckIn] = Depends(get_checkin_store)) -> list[CheckIn]:
+    return store.recent(limit)
+
+
+@router.delete("/checkins/{checkin_id}", status_code=204)
+def delete_checkin(checkin_id: str = Path(pattern=RECORD_ID), store: DatedStore[CheckIn] = Depends(get_checkin_store)) -> None:
+    if not store.delete(checkin_id):
+        raise HTTPException(status_code=404, detail="Check-in not found.")
 
 
 # --- Meals ---
