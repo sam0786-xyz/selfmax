@@ -17,7 +17,7 @@ type Observation = { observed_on: string; overall: number };
 type Week = { priorities: { done: boolean }[] };
 
 export type Tab = "today" | "body" | "meals" | "skin" | "more";
-export type FinanceTileData = { state: "ready"; summary: FinanceSummary } | { state: "unavailable" };
+export type FinanceTileData = { state: "ready"; summary: FinanceSummary } | { state: "loading" } | { state: "unavailable" };
 
 const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
 const round = (n: number) => Math.round(n).toLocaleString("en-IN");
@@ -104,6 +104,7 @@ export function Tiles({ finance }: { finance: FinanceTileData }) {
 }
 
 function FinanceTile({ finance }: { finance: FinanceTileData }) {
+  if (finance.state === "loading") return <Tile tab="more" icon="finance" title="Finance" value={loading} sub="Balance" />;
   if (finance.state === "unavailable") return <Tile tab="more" icon="finance" title="Finance" value="—" sub={unavailable} />;
   const { summary } = finance;
   const synced = summary.data_updated_at

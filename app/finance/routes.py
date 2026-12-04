@@ -125,7 +125,10 @@ def _current_prices(store: FinanceStore, holdings: list, now: datetime) -> dict[
     saved = store.prices()
     known = dict(saved.prices) if saved else {}
     wanted = {key for holding in holdings if (key := investments.market_key(holding))}
+    if saved and now - saved.updated_at < prices.KEPT_FOR and wanted <= known.keys():
+        return known  # checked recently: a new instance need not download the official files again
     fresh = dict(known)
+    loaded = False
     for prefix, load in (("nse", prices.stocks), ("amfi", prices.funds)):
         keys = {key for key in wanted if key.startswith(f"{prefix}:")}
         if not keys:
@@ -134,11 +137,12 @@ def _current_prices(store: FinanceStore, holdings: list, now: datetime) -> dict[
             quotes = load(now)
         except PricesUnavailable:
             continue  # keep showing the last saved prices, with their dates
+        loaded = True
         for key in keys:
             quote = quotes.get(key.split(":", 1)[1])
             if quote:
                 fresh[key] = Price(price=quote.price, as_of=quote.as_of, source=quote.source)
-    if fresh != known:
+    if fresh != known or loaded:
         store.put_prices(PriceCache(updated_at=now, prices=fresh))
     return fresh
 
