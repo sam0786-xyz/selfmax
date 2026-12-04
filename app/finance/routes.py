@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from app.finance import card as cards
 from app.finance import client, investments, parents, prices
 from app.finance import income as plan
-from app.finance.card import Card, CardIn
+from app.finance.card import Card, CardIn, CardKey, CardView
 from app.finance.client import FinanceSummary, FinanceUnavailable
 from app.finance.income import Income, IncomeIn, IncomeView
 from app.finance.investments import HOLDING, Deposit, Fund, HoldingIn, Portfolio, Price, PriceCache, Stock, StockIn
@@ -70,16 +70,18 @@ def put_income(body: IncomeIn, store: FinanceStore = Depends(get_finance_store))
 # --- Credit card ---
 
 
-@router.get("/card")
-def get_card(store: FinanceStore = Depends(get_finance_store)) -> Card | None:
-    return store.card()
+@router.get("/cards")
+def get_cards(store: FinanceStore = Depends(get_finance_store)) -> list[CardView]:
+    return [cards.view(c, _now().date()) for c in sorted(store.cards(), key=lambda c: c.key)]
 
 
-@router.put("/card")
-def put_card(body: CardIn, store: FinanceStore = Depends(get_finance_store)) -> Card:
-    card = Card(**_record(id="current", schema_version=cards.SCHEMA_VERSION, **{**body.model_dump(), "name": body.name.strip()}))
+@router.put("/cards/{key}")
+def put_card(key: CardKey, body: CardIn, store: FinanceStore = Depends(get_finance_store)) -> CardView:
+    emis = [e.model_copy(update={"name": e.name.strip()}) for e in body.emis]
+    fields = {**body.model_dump(), "name": body.name.strip(), "emis": emis}
+    card = Card(**_record(id="current" if key == "idfc" else key, key=key, schema_version=cards.SCHEMA_VERSION, **fields))
     store.put_card(card)
-    return card
+    return cards.view(card, _now().date())
 
 
 # --- Money held for parents ---
