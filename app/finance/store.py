@@ -4,12 +4,14 @@ no other module reads or writes them. Bank transactions and the balance stay in 
 from app.finance.card import Card
 from app.finance.income import Income
 from app.finance.investments import HOLDING, Deposit, Fund, PriceCache, Stock
+from app.finance.parents import Entry
 from app.platform import firestore
 
 INCOME = "finance_income"
 HOLDINGS = "finance_holdings"
 PRICES = "finance_prices"
 CARD = "finance_card"
+PARENTS = "finance_parents"
 
 
 class FinanceStore:
@@ -38,6 +40,19 @@ class FinanceStore:
 
     def delete_holding(self, holding_id: str) -> bool:
         document = self._holdings().document(holding_id)
+        if not document.get().exists:
+            return False
+        document.delete()
+        return True
+
+    def parents_entries(self) -> list[Entry]:
+        return [Entry.model_validate(doc.to_dict()) for doc in firestore.client().collection(PARENTS).stream()]
+
+    def put_parents_entry(self, entry: Entry) -> None:
+        firestore.client().collection(PARENTS).document(entry.id).set(entry.model_dump(mode="json"))
+
+    def delete_parents_entry(self, entry_id: str) -> bool:
+        document = firestore.client().collection(PARENTS).document(entry_id)
         if not document.get().exists:
             return False
         document.delete()

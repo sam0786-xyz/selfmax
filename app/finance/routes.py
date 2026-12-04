@@ -1,4 +1,4 @@
-"""Finance API: the CFO summary, the income plan, credit card settings, and investment holdings."""
+"""Finance API: the CFO summary, the income plan, credit card settings, money held for parents, and investment holdings."""
 
 import logging
 import uuid
@@ -7,12 +7,13 @@ from datetime import UTC, date, datetime
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from app.finance import card as cards
-from app.finance import client, investments, prices
+from app.finance import client, investments, parents, prices
 from app.finance import income as plan
 from app.finance.card import Card, CardIn
 from app.finance.client import FinanceSummary, FinanceUnavailable
 from app.finance.income import Income, IncomeIn, IncomeView
 from app.finance.investments import HOLDING, Deposit, Fund, HoldingIn, Portfolio, Price, PriceCache, Stock, StockIn
+from app.finance.parents import Entry, EntryIn, ParentsView
 from app.finance.prices import PricesUnavailable
 from app.finance.store import FinanceStore, get_finance_store
 from app.platform import config
@@ -79,6 +80,32 @@ def put_card(body: CardIn, store: FinanceStore = Depends(get_finance_store)) -> 
     card = Card(**_record(id="current", schema_version=cards.SCHEMA_VERSION, **{**body.model_dump(), "name": body.name.strip()}))
     store.put_card(card)
     return card
+
+
+# --- Money held for parents ---
+
+
+@router.get("/parents")
+def get_parents(store: FinanceStore = Depends(get_finance_store)) -> ParentsView:
+    return parents.view(store.parents_entries())
+
+
+@router.post("/parents/entries", status_code=201)
+def add_parents_entry(body: EntryIn, store: FinanceStore = Depends(get_finance_store)) -> ParentsView:
+    if body.happened_on > _now().date():
+        raise HTTPException(status_code=422, detail="That date is in the future.")
+    entries = store.parents_entries()
+    if reason := parents.problem(entries, body):
+        raise HTTPException(status_code=422, detail=reason)
+    entry = Entry(**_record(id=uuid.uuid4().hex, schema_version=parents.SCHEMA_VERSION, **{**body.model_dump(), "note": body.note.strip()}))
+    store.put_parents_entry(entry)
+    return parents.view([*entries, entry])
+
+
+@router.delete("/parents/entries/{entry_id}", status_code=204)
+def delete_parents_entry(entry_id: str = Path(pattern=RECORD_ID), store: FinanceStore = Depends(get_finance_store)) -> None:
+    if not store.delete_parents_entry(entry_id):
+        raise HTTPException(status_code=404, detail="Entry not found.")
 
 
 # --- Investments ---

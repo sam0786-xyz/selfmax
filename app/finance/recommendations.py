@@ -1,11 +1,12 @@
-"""Finance recommendations, from fixed rules over the CFO's read-only summary, the income plan, and the card settings."""
+"""Finance recommendations, from fixed rules over the CFO's read-only summary, the income plan, the card settings,
+and money held for parents."""
 
 import calendar
 from datetime import date, datetime
 
 from fastapi.concurrency import run_in_threadpool
 
-from app.finance import client
+from app.finance import client, parents
 from app.finance import income as plan
 from app.finance.card import Card, due_date, last_statement
 from app.finance.client import CardSummary, FinanceSummary
@@ -18,13 +19,14 @@ PACE_SHORT_DAYS = 2  # flag when the balance runs out at least this many days ea
 BILL_NOTICE_DAYS = 5  # remind about the card bill from this many days before it is due
 BILL_URGENT_DAYS = 2  # high priority from this many days before
 CARD_USE_SHARE = 0.30  # card balance above this share of the limit is flagged
+OWED_URGENT_DAYS = 30  # money owed to parents for longer than this is high priority
 
 
 async def current(today: date, now: datetime) -> list[Recommendation]:
     """Raises client.FinanceUnavailable."""
     store = get_finance_store()
-    income, card = await run_in_threadpool(lambda: (store.income(), store.card()))
-    return propose(await client.fetch_summary(), today, now, plan.view(income).total, card)
+    income, card, entries = await run_in_threadpool(lambda: (store.income(), store.card(), store.parents_entries()))
+    return propose(await client.fetch_summary(), today, now, plan.view(income).total, card) + owed_to_parents(entries, today, now)
 
 
 def _inr(amount: float) -> str:
@@ -127,3 +129,25 @@ def _card(card: Card, alerts: CardSummary, today: date, now: datetime) -> list[R
             )
         )
     return recommendations
+
+
+def owed_to_parents(entries: list[parents.Entry], today: date, now: datetime) -> list[Recommendation]:
+    view = parents.view(entries)
+    if view.owed <= 0 or view.owed_since is None:
+        return []
+    year, week, _ = today.isocalendar()
+    days = (today - view.owed_since).days
+    return [
+        review(
+            Domain.FINANCE,
+            f"finance.parents_owed:{year}-w{week}",  # at most one a week while something is owed
+            f"Put back {_inr(view.owed)} of your parents' money",
+            f"You took {_inr(view.owed)} of the money you keep for your parents for yourself, the oldest part on "
+            f"{view.owed_since.day} {view.owed_since:%b}. Put it back from your next income before spending or investing more, "
+            "then record it as paid back.",
+            f"Your entries under Parents' money: {_inr(view.held)} is theirs, {_inr(view.owed)} of it taken and not yet put back.",
+            [Evidence(source="finance/parents", description="Parents' money entries", observed_at=None)],
+            now,
+            priority=Priority.HIGH if days > OWED_URGENT_DAYS else Priority.NORMAL,
+        )
+    ]

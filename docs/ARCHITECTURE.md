@@ -177,6 +177,7 @@ Two things the CFO does not track live in the SELFMAX `finance` module, which re
 
 - **Income plan:** the monthly income sources the user enters (salary, family support, ...). The Finance card compares it with this month's CFO spending: income minus bank debits so far, and the savings rate.
 - **Credit card:** the card's settings (name, limit, statement day, due day), entered by the user. What is spent comes from the CFO, which reads the card's purchase alerts with a fixed pattern (no model) and keeps them apart from the bank wallet. The summary's optional `card` block has totals only: the available limit from the newest alert, this month's card spending, and when tracking started. Card purchases are not in `spending_by_category`; the bill payment from the bank account is.
+- **Parents' money:** money the user keeps for their parents, entered by hand: what they gave, household costs paid from it at their request, what the user took for themselves and put back, and what was handed back. It shows what is theirs, what the user owes back (repayments clear the oldest loans first), and what should still be on hand. It does not record which account the money sits in; the CFO sees the bank side.
 - **Investments:** a hand-kept snapshot of holdings (NSE stocks and ETFs by symbol, mutual funds by AMFI scheme code, fixed deposits), valued with official end-of-day prices: NSE's daily bhavcopy (closing prices; BSE's bhavcopy, in the same format, when NSE refuses the request, as it does from some cloud networks) and AMFI's NAV file. These are whole-market public files, downloaded as they are, so the exchanges and AMFI receive nothing about the user's holdings. A price the user enters is used when it is newer than the official one. Fixed deposit values are estimates from the rate (quarterly compounding). SELFMAX shows numbers only: no buy, hold, or sell verdicts, and no model is called.
 
 #### Integration rule
@@ -420,7 +421,7 @@ Use domain ownership rather than one giant shared database.
 
 | Domain | Source of truth |
 |---|---|
-| Finance | Existing CFO Firestore and its existing application, for transactions, balance, and budgets. SELFMAX's `finance` collections hold only what the CFO does not: the income plan (`finance_income`), credit card settings (`finance_card`), investment holdings (`finance_holdings`), and the last official price of each held instrument (`finance_prices`) |
+| Finance | Existing CFO Firestore and its existing application, for transactions, balance, and budgets. SELFMAX's `finance` collections hold only what the CFO does not: the income plan (`finance_income`), credit card settings (`finance_card`), money held for parents (`finance_parents`), investment holdings (`finance_holdings`), and the last official price of each held instrument (`finance_prices`) |
 | Body | `body` collections in the SELFMAX Firestore database |
 | Skin | `skin` collections in the SELFMAX Firestore database: products (`skin_products`), the morning and evening routines (`skin_routines`), one log per routine per day (`skin_logs`), one check-in per day (`skin_observations`), and Gemini ingredient explanations (`skin_ingredients`) |
 | Growth | `growth` collections in the SELFMAX Firestore database: goals with their milestones (`growth_goals`) and weekly priorities (`growth_weeks`) |
@@ -710,6 +711,7 @@ The daily overview (`GET /v1/today`) asks each agent for recommendations every t
 | Skin | Repeated reaction | A product is suspected in 2 or more reactions within 30 days (high priority); suggests pausing it and seeing a dermatologist if a reaction is severe, spreads, or does not settle |
 | Finance | Spending pace | From day 5 of the month, bank debits so far per day would use up the balance at least 2 days before month-end |
 | Finance | Card bill | From 5 days before the card's due date until that day (high priority in the last 2), for a statement made after the CFO started reading card alerts; needs the due day in the card settings |
+| Finance | Parents' money owed | The user has taken some of their parents' money and not put it back (at most once a week; high priority after 30 days) |
 | Finance | Card balance | The limit minus the newest alert's available limit is over 30% of the limit (at most once a statement cycle) |
 | Finance | Spending over income | From day 5 of the month, bank debits so far per day, over the whole month, would come to more than the income plan (at most once a week) |
 
