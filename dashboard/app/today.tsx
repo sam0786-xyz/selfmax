@@ -109,47 +109,21 @@ export function UpNext() {
     <section className="stack">
       <div className="section-head">
         <h2>Up next</h2>
-        {recommendations.length > 0 && <span className="count">{recommendations.length === 1 ? "1 item" : `${recommendations.length} items`}</span>}
+        {recommendations.length > 0 && <span className="count">{recommendations.length}</span>}
       </div>
       {recommendations.length === 0 && (
         <p className="empty card">
           <Icon name="check" /> Nothing needs your attention.
         </p>
       )}
-      {shown.map((recommendation) => (
-        <article key={recommendation.id} className={`card rec${recommendation.priority === "high" ? " high" : ""}`}>
-          <div className="chips">
-            <span className="tag">{AGENT_NAMES[recommendation.agent] ?? recommendation.agent}</span>
-            {recommendation.priority === "high" && <span className="tag high">High priority</span>}
-          </div>
-          <h3>{recommendation.title}</h3>
-          <p className="small muted">{recommendation.summary}</p>
-          <details>
-            <summary>
-              <Icon name="info" size={16} /> Why
-            </summary>
-            <div className="why small muted">
-              <p>{recommendation.rationale}</p>
-              <ul>
-                {recommendation.evidence.map((item, index) => (
-                  <li key={index}>{item.description}</li>
-                ))}
-              </ul>
-            </div>
-          </details>
-          <div className="actions">
-            <button type="button" onClick={() => decide(recommendation, "approve")}>
-              Done
-            </button>
-            <button type="button" className="secondary" onClick={() => decide(recommendation, "snooze")}>
-              Tomorrow
-            </button>
-            <button type="button" className="text" onClick={() => decide(recommendation, "dismiss")}>
-              Dismiss
-            </button>
-          </div>
-        </article>
-      ))}
+      {shown.length > 0 && <Suggestion recommendation={shown[0]} decide={decide} focus />}
+      {shown.length > 1 && (
+        <div className="card list">
+          {shown.slice(1).map((recommendation) => (
+            <Suggestion key={recommendation.id} recommendation={recommendation} decide={decide} />
+          ))}
+        </div>
+      )}
       {recommendations.length > SHOWN && (
         <button type="button" className="secondary" onClick={() => setAll(!all)}>
           {all ? "Show fewer" : `Show all ${recommendations.length}`}
@@ -167,5 +141,64 @@ export function UpNext() {
         </div>
       )}
     </section>
+  );
+}
+
+type Decide = (recommendation: Recommendation, decision: "approve" | "dismiss" | "snooze") => void;
+
+// The first suggestion is open with its actions; the rest are rows that open on tap.
+function Suggestion({ recommendation, decide, focus = false }: { recommendation: Recommendation; decide: Decide; focus?: boolean }) {
+  const meta = (
+    <span className="meta">
+      {AGENT_NAMES[recommendation.agent] ?? recommendation.agent}
+      {recommendation.priority === "high" && <span className="urgent">Urgent</span>}
+    </span>
+  );
+  const body = (
+    <>
+      <p className="small muted">{recommendation.summary}</p>
+      <details className="why-toggle">
+        <summary>
+          <Icon name="info" size={16} /> Why
+        </summary>
+        <div className="why small muted">
+          <p>{recommendation.rationale}</p>
+          <ul>
+            {recommendation.evidence.map((item, index) => (
+              <li key={index}>{item.description}</li>
+            ))}
+          </ul>
+        </div>
+      </details>
+      <div className="actions">
+        <button type="button" onClick={() => decide(recommendation, "approve")}>
+          Done
+        </button>
+        <button type="button" className="secondary" onClick={() => decide(recommendation, "snooze")}>
+          Tomorrow
+        </button>
+        <button type="button" className="text" onClick={() => decide(recommendation, "dismiss")}>
+          Dismiss
+        </button>
+      </div>
+    </>
+  );
+  if (focus) {
+    return (
+      <article className="card rec">
+        {meta}
+        <h3>{recommendation.title}</h3>
+        {body}
+      </article>
+    );
+  }
+  return (
+    <details className="rec-row">
+      <summary>
+        {meta}
+        <span className="rec-title">{recommendation.title}</span>
+      </summary>
+      <div className="rec-body">{body}</div>
+    </details>
   );
 }

@@ -1,11 +1,11 @@
 import type { Metadata, Viewport } from "next";
-import { Hanken_Grotesk, Outfit, Red_Hat_Mono } from "next/font/google";
+import { Instrument_Sans, Instrument_Serif } from "next/font/google";
 import "./globals.css";
 
 // Downloaded at build time and served by the app: no requests to Google when the page loads.
-const outfit = Outfit({ subsets: ["latin"], weight: ["500", "600", "700"], variable: "--font-outfit" });
-const hanken = Hanken_Grotesk({ subsets: ["latin"], weight: ["400", "500", "600", "700"], variable: "--font-hanken" });
-const mono = Red_Hat_Mono({ subsets: ["latin"], weight: ["400", "500", "600"], variable: "--font-red-hat-mono" });
+// Instrument Sans for the interface; Instrument Serif only for page titles, like the heading of a journal page.
+const sans = Instrument_Sans({ subsets: ["latin"], weight: ["400", "500", "600"], variable: "--font-sans" });
+const serif = Instrument_Serif({ subsets: ["latin"], weight: "400", variable: "--font-serif" });
 
 export const metadata: Metadata = {
   title: "SELFMAX",
@@ -16,14 +16,14 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   viewportFit: "cover", // the layout pads itself clear of the notch and home indicator
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f6fbf4" },
-    { media: "(prefers-color-scheme: dark)", color: "#101411" },
+    { media: "(prefers-color-scheme: light)", color: "#f7f6f3" },
+    { media: "(prefers-color-scheme: dark)", color: "#121110" },
   ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${outfit.variable} ${hanken.variable} ${mono.variable}`}>
+    <html lang="en" className={`${sans.variable} ${serif.variable}`}>
       <body>{children}</body>
     </html>
   );

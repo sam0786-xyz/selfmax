@@ -91,7 +91,7 @@ const unavailable = "Unavailable right now";
 export function Tiles({ finance }: { finance: FinanceTileData }) {
   return (
     <section className="stack">
-      <h2>Domains</h2>
+      <h2>Areas</h2>
       <div className="tiles">
         <FinanceTile finance={finance} />
         <MealsTile />
@@ -132,13 +132,13 @@ function MealsTile() {
   if (data === "error") return <Tile tab="meals" icon="meals" title="Meals" value="—" sub={unavailable} />;
   const [days, targets] = data;
   const today = days.find((day) => day.eaten_on === localDate());
-  const kcal = targets.calories_kcal ? `/ ${round(targets.calories_kcal)} kcal` : "kcal today";
+  const kcal = targets.calories_kcal ? `of ${round(targets.calories_kcal)}` : "today";
   return (
     <Tile
       tab="meals"
       icon="meals"
       title="Meals"
-      value={today ? round(today.calories_kcal) : "0"}
+      value={`${today ? round(today.calories_kcal) : "0"} kcal`}
       sub={`${kcal} · ${today ? `${round(today.protein_g)} g protein` : "nothing logged"}`}
     >
       {action}
@@ -208,7 +208,7 @@ function SkinTile() {
   }
   return (
     <Tile tab="skin" icon="skin" title="Skin" value={`${name(next)} routine`} sub={`${next.due.length} steps · ${sub}`} text>
-      <button type="button" disabled={saving} onClick={() => done(next)}>
+      <button type="button" className="secondary" disabled={saving} onClick={() => done(next)}>
         {saving ? "Saving…" : error ? "Try again" : "Done"}
       </button>
     </Tile>
