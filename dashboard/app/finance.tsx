@@ -556,3 +556,151 @@ function Picker({ kind, picked, pick }: { kind: "stock" | "fund"; picked: { code
     </div>
   );
 }
+
+// --- Money held for parents ---
+
+// Mirror ParentsView and EntryIn in app/finance/parents.py.
+type ParentsKind = "received" | "household" | "used" | "repaid" | "gave_back";
+type ParentsEntry = { id: string; kind: ParentsKind; amount: number; happened_on: string; note: string };
+type ParentsView = { held: number; owed: number; with_you: number; owed_since: string | null; entries: ParentsEntry[] };
+
+const PARENTS_KINDS: { kind: ParentsKind; label: string; sign: 1 | -1; hint: string }[] = [
+  { kind: "received", label: "They gave", sign: 1, hint: "e.g. Kept for them" },
+  { kind: "household", label: "Household", sign: -1, hint: "What they asked you to pay for" },
+  { kind: "used", label: "I used", sign: -1, hint: "What you took it for" },
+  { kind: "repaid", label: "I put back", sign: 1, hint: "e.g. From salary" },
+  { kind: "gave_back", label: "Gave back", sign: -1, hint: "e.g. Sent to mother" },
+];
+const localToday = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD
+
+export function ParentsMoneyCard() {
+  const [view, setView] = useState<ParentsView | null | "error">(null);
+  const [kind, setKind] = useState<ParentsKind>("received");
+  const [amount, setAmount] = useState("");
+  const [on, setOn] = useState(localToday);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    const response = await fetch("/v1/finance/parents", { credentials: "same-origin" }).catch(() => null);
+    setView(response?.ok ? await response.json() : "error");
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  if (view === null) return <Skeleton lines={3} />;
+  if (view === "error") {
+    return (
+      <section className="card">
+        <h2>Parents&apos; money</h2>
+        <p className="muted">Parents&apos; money is unavailable right now.</p>
+      </section>
+    );
+  }
+
+  async function add(event: React.FormEvent) {
+    event.preventDefault();
+    const failed = await send("/v1/finance/parents/entries", "POST", { kind, amount: Number(amount), happened_on: on, note: note.trim() });
+    setError(failed ?? "");
+    if (!failed) {
+      setAmount("");
+      setNote("");
+    }
+    await load();
+  }
+
+  async function remove(entry: ParentsEntry) {
+    if (!window.confirm(`Remove ${inr.format(entry.amount)} from ${shortDate(entry.happened_on)}?`)) return;
+    setError((await send(`/v1/finance/parents/entries/${entry.id}`, "DELETE")) ?? "");
+    await load();
+  }
+
+  const chosen = PARENTS_KINDS.find((k) => k.kind === kind)!;
+  return (
+    <section className="card">
+      <h2>Parents&apos; money</h2>
+      {view.entries.length > 0 && (
+        <>
+          <div className="stats">
+            <div>
+              <span className="label">Theirs</span>
+              <span className="value">{inr.format(view.held)}</span>
+            </div>
+            <div>
+              <span className="label">You owe</span>
+              <span className={`value${view.owed > 0 ? " down" : ""}`}>{inr.format(view.owed)}</span>
+            </div>
+            <div>
+              <span className="label">On hand</span>
+              <span className="value">{inr.format(view.with_you)}</span>
+            </div>
+          </div>
+          {view.owed > 0 && view.owed_since && (
+            <p className="small">
+              Put {inr.format(view.owed)} back from your next income, before spending or investing more. Owed since{" "}
+              {shortDate(view.owed_since)}.
+            </p>
+          )}
+        </>
+      )}
+      <details open={view.entries.length === 0}>
+        <summary>Add an entry</summary>
+        <form className="stack" onSubmit={add}>
+          <div className="chips">
+            {PARENTS_KINDS.map((k) => (
+              <button key={k.kind} type="button" className={`chip${kind === k.kind ? " on" : ""}`} onClick={() => setKind(k.kind)}>
+                {k.label}
+              </button>
+            ))}
+          </div>
+          <div className="row even">
+            <input
+              aria-label="Amount"
+              placeholder="₹ amount"
+              inputMode="numeric"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ""))}
+              required
+            />
+            <input aria-label="Date" type="date" value={on} max={localToday()} onChange={(e) => setOn(e.target.value)} required />
+          </div>
+          <input aria-label="Note" placeholder={chosen.hint} maxLength={80} value={note} onChange={(e) => setNote(e.target.value)} />
+          <button type="submit" disabled={!amount || Number(amount) <= 0}>
+            Add
+          </button>
+          <p className="muted small">
+            Theirs is what they gave, less household costs and what you gave back. You owe what you used and have not put back. On hand
+            is theirs less what you owe: keep it apart from your spending money.
+          </p>
+        </form>
+      </details>
+      {error && <p className="error">{error}</p>}
+      {view.entries.length > 0 && (
+        <details>
+          <summary>Entries ({view.entries.length})</summary>
+          <ul className="rows">
+            {view.entries.map((e) => {
+              const k = PARENTS_KINDS.find((x) => x.kind === e.kind)!;
+              return (
+                <li key={e.id}>
+                  <span>
+                    {shortDate(e.happened_on)} · {k.label}
+                    {e.note && <span className="muted"> · {e.note}</span>}
+                  </span>
+                  <span style={{ whiteSpace: "nowrap" }}>
+                    <span className={`tabular${k.sign < 0 ? " down" : ""}`}>{signed(k.sign * e.amount)}</span>{" "}
+                    <button type="button" className="link" aria-label={`Remove ${k.label} ${inr.format(e.amount)}`} onClick={() => remove(e)}>
+                      ×
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}

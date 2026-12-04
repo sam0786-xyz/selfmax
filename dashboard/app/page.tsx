@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { BodyCard } from "./body";
-import { CardAlerts, CreditCard, Income, InvestmentsCard } from "./finance";
+import { CardAlerts, CreditCard, Income, InvestmentsCard, ParentsMoneyCard } from "./finance";
 import { GrowthCard } from "./growth";
 import { MealsCard } from "./meals";
 import { SkinCard } from "./skin";
@@ -114,6 +114,7 @@ export default function Home() {
         {signedIn && tab === "more" && (
           <>
             <FinanceCard finance={finance} />
+            <ParentsMoneyCard />
             <InvestmentsCard />
             <GrowthCard />
           </>
