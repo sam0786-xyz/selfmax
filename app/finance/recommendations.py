@@ -2,10 +2,11 @@
 and money held for parents."""
 
 import calendar
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from fastapi.concurrency import run_in_threadpool
 
+from app.finance import card as cards
 from app.finance import client, parents
 from app.finance import income as plan
 from app.finance.card import Card, due_date, last_statement
@@ -18,6 +19,7 @@ PACE_FROM_DAY = 5  # earlier in the month, a daily pace says little
 PACE_SHORT_DAYS = 2  # flag when the balance runs out at least this many days early
 BILL_NOTICE_DAYS = 5  # remind about the card bill from this many days before it is due
 BILL_URGENT_DAYS = 2  # high priority from this many days before
+COLLECT_DAYS_IF_NO_DUE_DAY = 15  # how long the EMI collection reminder runs when the due day is not known
 CARD_USE_SHARE = 0.30  # card balance above this share of the limit is flagged
 OWED_URGENT_DAYS = 30  # money owed to parents for longer than this is high priority
 
@@ -25,15 +27,15 @@ OWED_URGENT_DAYS = 30  # money owed to parents for longer than this is high prio
 async def current(today: date, now: datetime) -> list[Recommendation]:
     """Raises client.FinanceUnavailable."""
     store = get_finance_store()
-    income, card, entries = await run_in_threadpool(lambda: (store.income(), store.card(), store.parents_entries()))
-    return propose(await client.fetch_summary(), today, now, plan.view(income).total, card) + owed_to_parents(entries, today, now)
+    income, settings, entries = await run_in_threadpool(lambda: (store.income(), store.cards(), store.parents_entries()))
+    return propose(await client.fetch_summary(), today, now, plan.view(income).total, settings) + owed_to_parents(entries, today, now)
 
 
 def _inr(amount: float) -> str:
     return f"₹{amount:,.0f}"
 
 
-def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0, card: Card | None = None) -> list[Recommendation]:
+def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0, settings: list[Card] = ()) -> list[Recommendation]:
     evidence = [Evidence(source="finance/summary", description="Personal CFO summary", observed_at=summary.data_updated_at)]
     recommendations = []
 
@@ -86,9 +88,37 @@ def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0
                     now,
                 )
             )
-    if card is not None and summary.card is not None:
-        recommendations += _card(card, summary.card, today, now)
+    alerts = {c.key: c for c in summary.all_cards()}
+    for card in settings:
+        recommendations += _collect_emis(card, today, now)
+        if card.key in alerts:
+            recommendations += _card(card, alerts[card.key], today, now)
     return recommendations
+
+
+def _collect_emis(card: Card, today: date, now: datetime) -> list[Recommendation]:
+    """Someone else pays the user for EMIs on the card: ask for this statement's installments before the bill is due."""
+    statement = last_statement(card, today)
+    due = due_date(card, statement)
+    until = due if due is not None else statement + timedelta(days=COLLECT_DAYS_IF_NO_DUE_DAY)
+    installments = cards.on_statement(card, statement)
+    if not installments or today > until:
+        return []
+    total = sum(cards.installment(e) for e, _ in installments)
+    listed = ", ".join(f"{e.name} {n} of {e.months}" for e, n in installments)
+    return [
+        review(
+            Domain.FINANCE,
+            f"finance.card_emi_collect:{card.key}:{statement}",  # once a statement
+            f"Collect about {_inr(total)} for the EMIs on your {card.name}",
+            f"The {statement.day} {statement:%b} statement bills {listed}. Get it before paying the bill"
+            + (f" on {due.day} {due:%b}." if due else ".")
+            + " Interest and GST, if any, are billed on top: check the statement.",
+            "Each EMI's amount divided by its months, from the EMIs in your card settings.",
+            [Evidence(source="finance/card", description="Card settings", observed_at=None)],
+            now,
+        )
+    ]
 
 
 def _card(card: Card, alerts: CardSummary, today: date, now: datetime) -> list[Recommendation]:
@@ -97,13 +127,14 @@ def _card(card: Card, alerts: CardSummary, today: date, now: datetime) -> list[R
     statement = last_statement(card, today)
     due = due_date(card, statement)
     recommendations = []
+    paid = alerts.last_payment_on is not None and alerts.last_payment_on > statement
 
     # Only statements after the CFO started reading alerts: an earlier "statement" may predate the card.
-    if due is not None and alerts.tracking_since.date() < statement and 0 <= (due - today).days <= BILL_NOTICE_DAYS:
+    if due is not None and not paid and alerts.tracking_since.date() < statement and 0 <= (due - today).days <= BILL_NOTICE_DAYS:
         recommendations.append(
             review(
                 Domain.FINANCE,
-                f"finance.card_bill:{statement}",
+                f"finance.card_bill:{statement}" if card.key == "idfc" else f"finance.card_bill:{card.key}:{statement}",
                 f"Pay your {card.name} bill in full by {due.day} {due:%b}",
                 f"Pay the total amount due on the {statement.day} {statement:%b} statement (in the card's app), not just the minimum. "
                 f"The card's balance today is about {_inr(max(balance, 0))}, including anything spent since the statement.",
@@ -116,13 +147,21 @@ def _card(card: Card, alerts: CardSummary, today: date, now: datetime) -> list[R
         )
 
     if balance > card.limit * CARD_USE_SHARE:
+        emis = cards.unbilled(card, today)
+        if emis > 0:
+            advice = (
+                f"About {_inr(emis)} of it is EMIs not yet billed, which someone else pays you for; your own use is about "
+                f"{_inr(max(balance - emis, 0))}. The whole balance still counts on the card holder's credit report, "
+                "so keep your own spending on this card low until the EMIs are paid down."
+            )
+        else:
+            advice = "Use the card less until the statement, or pay part of the balance now."
         recommendations.append(
             review(
                 Domain.FINANCE,
-                f"finance.card_use:{statement}",  # at most once a statement cycle
-                f"Card balance is {_inr(balance)}, {balance / card.limit:.0%} of your limit",
-                f"Keeping it under {CARD_USE_SHARE:.0%} ({_inr(card.limit * CARD_USE_SHARE)}) is better for your credit score. "
-                "Use the card less until the statement, or pay part of the balance now.",
+                f"finance.card_use:{statement}" if card.key == "idfc" else f"finance.card_use:{card.key}:{statement}",  # once a cycle
+                f"{card.name} balance is {_inr(balance)}, {balance / card.limit:.0%} of your limit",
+                f"Keeping it under {CARD_USE_SHARE:.0%} ({_inr(card.limit * CARD_USE_SHARE)}) is better for your credit score. " + advice,
                 f"Your {_inr(card.limit)} limit minus the available limit in the latest card alert ({_inr(alerts.available_limit)}).",
                 evidence,
                 now,

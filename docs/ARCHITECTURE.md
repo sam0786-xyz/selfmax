@@ -176,7 +176,7 @@ Investment research must distinguish verified financial data from model-generate
 Two things the CFO does not track live in the SELFMAX `finance` module, which reads the CFO only through the summary endpoint and never writes to it:
 
 - **Income plan:** the monthly income sources the user enters (salary, family support, ...). The Finance card compares it with this month's CFO spending: income minus bank debits so far, and the savings rate.
-- **Credit card:** the card's settings (name, limit, statement day, due day), entered by the user. What is spent comes from the CFO, which reads the card's purchase alerts with a fixed pattern (no model) and keeps them apart from the bank wallet. The summary's optional `card` block has totals only: the available limit from the newest alert, this month's card spending, and when tracking started. Card purchases are not in `spending_by_category`; the bill payment from the bank account is.
+- **Credit cards:** each card's settings (name, limit, statement day, due day), entered by the user, for the IDFC FIRST card (`idfc`) and the ICICI card (`icici`), plus EMIs on a card that someone else pays the user for (name, amount, months, booking date). Installments are counted from the statement dates: one per statement after booking, the amount divided by the months (interest and GST, if any, are billed on top and are not known). What is spent comes from the CFO, which reads each card's alerts with fixed patterns (no model) and keeps them apart from the bank wallet; for the ICICI card it also reads bill-payment emails. The summary's `cards` list has totals only: the available limit from the newest alert, the total limit if the bank states it, this month's card spending, when tracking started, and the last bill payment. Card purchases are not in `spending_by_category`; the bill payment from the bank account is.
 - **Parents' money:** money the user keeps for their parents, entered by hand: what they gave, household costs paid from it at their request, what the user took for themselves and put back, and what was handed back. It shows what is theirs, what the user owes back (repayments clear the oldest loans first), and what should still be on hand. It does not record which account the money sits in; the CFO sees the bank side.
 - **Investments:** a hand-kept snapshot of holdings (NSE stocks and ETFs by symbol, mutual funds by AMFI scheme code, fixed deposits), valued with official end-of-day prices: NSE's daily bhavcopy (closing prices; BSE's bhavcopy, in the same format, when NSE refuses the request, as it does from some cloud networks) and AMFI's NAV file. These are whole-market public files, downloaded as they are, so the exchanges and AMFI receive nothing about the user's holdings. A price the user enters is used when it is newer than the official one. Fixed deposit values are estimates from the rate (quarterly compounding). SELFMAX shows numbers only: no buy, hold, or sell verdicts, and no model is called.
 
@@ -207,7 +207,8 @@ Authorization: Bearer <Google-signed ID token>
 | `spending_complete` | `false` if the CFO's recent-transactions window no longer covers the whole month; show totals as partial |
 | `pending_review_count` | Bank debits awaiting classification in the CFO |
 | `data_updated_at` | When the CFO's data last changed, or `null` |
-| `card` | Optional (added within v1): `available_limit`, `available_limit_at`, `spent_this_month`, `tracking_since` from the card's purchase alerts, or `null` before any alert is read |
+| `card` | Optional (added within v1): `available_limit`, `available_limit_at`, `spent_this_month`, `tracking_since` from the IDFC card's purchase alerts, or `null` before any alert is read. Kept for older SELFMAX versions |
+| `cards` | Optional (added within v1): every card with an alert read, each with `key` (`idfc` or `icici`), the fields of `card`, and `total_limit`, `last_payment_on`, `last_payment_amount` where the bank sends them |
 
 Individual transactions, payees, UPI IDs, and debts are never returned.
 
@@ -710,9 +711,10 @@ The daily overview (`GET /v1/today`) asks each agent for recommendations every t
 | Skin | Check-in | No skin check-in for 7 days, once the user has done one |
 | Skin | Repeated reaction | A product is suspected in 2 or more reactions within 30 days (high priority); suggests pausing it and seeing a dermatologist if a reaction is severe, spreads, or does not settle |
 | Finance | Spending pace | From day 5 of the month, bank debits so far per day would use up the balance at least 2 days before month-end |
-| Finance | Card bill | From 5 days before the card's due date until that day (high priority in the last 2), for a statement made after the CFO started reading card alerts; needs the due day in the card settings |
+| Finance | Card bill | From 5 days before a card's due date until that day (high priority in the last 2), for a statement made after the CFO started reading that card's alerts, unless a bill payment after the statement has been seen; needs the due day in the card settings |
+| Finance | Collect EMIs | From a statement until its due date (or 15 days if the due day is not set): the installments of EMIs someone else pays the user for that the statement bills |
 | Finance | Parents' money owed | The user has taken some of their parents' money and not put it back (at most once a week; high priority after 30 days) |
-| Finance | Card balance | The limit minus the newest alert's available limit is over 30% of the limit (at most once a statement cycle) |
+| Finance | Card balance | A card's limit minus the newest alert's available limit is over 30% of the limit (at most once a statement cycle); names the EMI principal not yet billed and the user's own use |
 | Finance | Spending over income | From day 5 of the month, bank debits so far per day, over the whole month, would come to more than the income plan (at most once a week) |
 
 A recommendation's ID comes from a key naming the condition behind it, such as the first day of a low-protein run. A dismissed recommendation therefore stays dismissed while that condition lasts, and only a new condition raises a new one. A recommendation whose condition has cleared is not shown.

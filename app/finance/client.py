@@ -11,6 +11,7 @@ so a field that should not be sent is noticed.
 
 import json
 import logging
+from datetime import date
 from typing import Literal
 
 import httpx
@@ -34,12 +35,16 @@ class _Contract(BaseModel):
 
 
 class CardSummary(_Contract):
-    """Credit card totals from the card's purchase alerts. Card purchases are not in spending_by_category."""
+    """Credit card totals from the card's alerts. Card purchases are not in spending_by_category."""
 
+    key: str = "idfc"  # which card; CFOs before several cards sent only the IDFC card
     available_limit: int  # from the newest alert
     available_limit_at: AwareDatetime  # when that alert's purchase happened
     spent_this_month: int
     tracking_since: AwareDatetime  # the oldest alert the CFO has read: earlier purchases are unknown
+    total_limit: int | None = None  # if the bank states it in its alerts
+    last_payment_on: date | None = None  # the newest bill payment the bank emailed, if it emails them
+    last_payment_amount: int | None = None
 
 
 class FinanceSummary(_Contract):
@@ -53,7 +58,12 @@ class FinanceSummary(_Contract):
     spending_complete: bool
     pending_review_count: int
     data_updated_at: AwareDatetime | None
-    card: CardSummary | None = None  # added within v1: absent from CFOs that do not read card alerts
+    card: CardSummary | None = None  # added within v1: the IDFC card; absent from CFOs that do not read card alerts
+    cards: list[CardSummary] = []  # added within v1: every card with an alert read
+
+    def all_cards(self) -> list[CardSummary]:
+        """Every card, from a CFO that sends `cards` or an older one that sends only `card`."""
+        return self.cards or ([self.card] if self.card else [])
 
 
 async def fetch_summary(transport: httpx.AsyncBaseTransport | None = None) -> FinanceSummary:

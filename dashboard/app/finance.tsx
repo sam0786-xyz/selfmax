@@ -136,42 +136,96 @@ export function Income({ spent }: { spent: number | null }) {
   );
 }
 
-// --- Credit card, inside the Finance card ---
+// --- Credit cards, inside the Finance card ---
 
-// Mirror CardSummary in app/finance/client.py and CardIn in app/finance/card.py.
-export type CardAlerts = { available_limit: number; available_limit_at: string; spent_this_month: number; tracking_since: string };
-type CardSettings = { name: string; limit: number; statement_day: number; due_day: number | null };
+// Mirror CardSummary in app/finance/client.py, and CardIn and CardView in app/finance/card.py.
+export type CardAlerts = {
+  key?: string;
+  available_limit: number;
+  available_limit_at: string;
+  spent_this_month: number;
+  tracking_since: string;
+  total_limit?: number | null;
+  last_payment_on?: string | null;
+};
+type CardKey = "idfc" | "icici";
+type Emi = { name: string; amount: number; months: number; booked_on: string };
+type CardSettings = { key: CardKey; name: string; limit: number; statement_day: number; due_day: number | null; emis: Emi[] };
+type EmiStatus = { name: string; months: number; billed: number; installment: number };
+type CardView = { card: CardSettings; emis: EmiStatus[]; emis_monthly: number; emis_unbilled: number };
+type EmiDraft = { name: string; amount: string; months: string; booked_on: string };
 
-export function CreditCard({ alerts }: { alerts: CardAlerts | null }) {
-  const [card, setCard] = useState<CardSettings | null | undefined | "error">(undefined);
-  const [draft, setDraft] = useState({ name: "", limit: "", statement_day: "", due_day: "" });
-  const [error, setError] = useState("");
+const CARD_KEYS: { key: CardKey; label: string }[] = [
+  { key: "idfc", label: "IDFC FIRST card" },
+  { key: "icici", label: "ICICI card" },
+];
+
+export function CreditCards({ alerts }: { alerts: CardAlerts[] }) {
+  const [views, setViews] = useState<CardView[] | null | "error">(null);
 
   const load = useCallback(async () => {
-    const response = await fetch("/v1/finance/card", { credentials: "same-origin" }).catch(() => null);
-    if (!response?.ok) return setCard("error");
-    const saved: CardSettings | null = await response.json();
-    setCard(saved);
-    if (saved) setDraft({ name: saved.name, limit: String(saved.limit), statement_day: String(saved.statement_day), due_day: text(saved.due_day) });
+    const response = await fetch("/v1/finance/cards", { credentials: "same-origin" }).catch(() => null);
+    setViews(response?.ok ? await response.json() : "error");
   }, []);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  if (card === undefined) return null;
-  if (card === "error") return <p className="muted small">Card settings are unavailable right now.</p>;
+  if (views === null) return null;
+  if (views === "error") return <p className="muted small">Card settings are unavailable right now.</p>;
+  return (
+    <>
+      {CARD_KEYS.map(({ key, label }) => (
+        <CreditCard
+          key={key}
+          cardKey={key}
+          label={label}
+          view={views.find((v) => v.card.key === key) ?? null}
+          alerts={alerts.find((a) => (a.key ?? "idfc") === key) ?? null}
+          reload={load}
+        />
+      ))}
+    </>
+  );
+}
+
+type CardProps = { cardKey: CardKey; label: string; view: CardView | null; alerts: CardAlerts | null; reload: () => Promise<void> };
+
+function CreditCard({ cardKey, label, view, alerts, reload }: CardProps) {
+  const card = view?.card ?? null;
+  const [draft, setDraft] = useState({
+    name: card?.name ?? "",
+    limit: card ? String(card.limit) : text(alerts?.total_limit),
+    statement_day: card ? String(card.statement_day) : "",
+    due_day: text(card?.due_day),
+  });
+  const [emis, setEmis] = useState<EmiDraft[]>(() =>
+    (card?.emis ?? []).map((e) => ({ ...e, amount: String(e.amount), months: String(e.months) })),
+  );
+  const [error, setError] = useState("");
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    const body = { name: draft.name.trim(), limit: Number(draft.limit), statement_day: Number(draft.statement_day), due_day: num(draft.due_day) };
-    setError((await send("/v1/finance/card", "PUT", body)) ?? "");
-    await load();
+    const body = {
+      name: draft.name.trim(),
+      limit: Number(draft.limit),
+      statement_day: Number(draft.statement_day),
+      due_day: num(draft.due_day),
+      emis: emis
+        .filter((e) => e.name.trim())
+        .map((e) => ({ name: e.name.trim(), amount: Number(e.amount), months: Number(e.months), booked_on: e.booked_on })),
+    };
+    setError((await send(`/v1/finance/cards/${cardKey}`, "PUT", body)) ?? "");
+    await reload();
   }
 
   const digits = (field: keyof typeof draft) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setDraft({ ...draft, [field]: e.target.value.replace(/[^\d]/g, "") });
+  const setEmi = (index: number, field: keyof EmiDraft, value: string) =>
+    setEmis(emis.map((e, i) => (i === index ? { ...e, [field]: value } : e)));
   const used = card && alerts ? card.limit - alerts.available_limit : null;
+  const unbilled = view?.emis_unbilled ?? 0;
   const asOf = alerts
     ? new Date(alerts.available_limit_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
     : null;
@@ -181,21 +235,34 @@ export function CreditCard({ alerts }: { alerts: CardAlerts | null }) {
       {card && used !== null && (
         <div className="stats">
           <div>
-            <span className="label">Card used</span>
+            <span className="label">{card.name} used</span>
             <span className={`value${used > card.limit * 0.3 ? " down" : ""}`}>{inr.format(used)}</span>
           </div>
           <div>
             <span className="label">Of limit</span>
             <span className="value">{Math.round((used / card.limit) * 100)}%</span>
           </div>
-          <div>
-            <span className="label">Spent this month</span>
-            <span className="value">{inr.format(alerts!.spent_this_month)}</span>
-          </div>
+          {unbilled > 0 ? (
+            <div>
+              <span className="label">Your own use</span>
+              <span className="value">{inr.format(Math.max(used - unbilled, 0))}</span>
+            </div>
+          ) : (
+            <div>
+              <span className="label">Spent this month</span>
+              <span className="value">{inr.format(alerts!.spent_this_month)}</span>
+            </div>
+          )}
         </div>
       )}
+      {view && view.emis.length > 0 && (
+        <p className="small">
+          EMIs others pay you for: {inr.format(view.emis_monthly)} a month, {inr.format(unbilled)} still to be billed (
+          {view.emis.map((e) => `${e.name} ${e.billed} of ${e.months}`).join(", ")}).
+        </p>
+      )}
       <details>
-        <summary>{card ? `Card: ${card.name}` : "Add your credit card"}</summary>
+        <summary>{card ? `Card: ${card.name}` : `Add your ${label}`}</summary>
         <form className="stack" onSubmit={save}>
           <div className="row even">
             <label className="small">
@@ -217,10 +284,43 @@ export function CreditCard({ alerts }: { alerts: CardAlerts | null }) {
               <input inputMode="numeric" value={draft.due_day} onChange={digits("due_day")} />
             </label>
           </div>
+          <p className="small">EMIs someone else pays you for</p>
+          {emis.map((e, i) => (
+            <div key={i} className="stack exercise">
+              <div className="row even">
+                <label className="small">
+                  Name
+                  <input placeholder="e.g. Phone" maxLength={40} value={e.name} onChange={(x) => setEmi(i, "name", x.target.value)} />
+                </label>
+                <label className="small">
+                  Amount ₹
+                  <input inputMode="numeric" value={e.amount} onChange={(x) => setEmi(i, "amount", x.target.value.replace(/[^\d]/g, ""))} />
+                </label>
+              </div>
+              <div className="row even">
+                <label className="small">
+                  Months
+                  <input inputMode="numeric" value={e.months} onChange={(x) => setEmi(i, "months", x.target.value.replace(/[^\d]/g, ""))} />
+                </label>
+                <label className="small">
+                  Booked on
+                  <input type="date" value={e.booked_on} onChange={(x) => setEmi(i, "booked_on", x.target.value)} />
+                </label>
+              </div>
+              <button type="button" className="link" onClick={() => setEmis(emis.filter((_, j) => j !== i))}>
+                Remove EMI
+              </button>
+            </div>
+          ))}
+          <button type="button" className="link quiet" onClick={() => setEmis([...emis, { name: "", amount: "", months: "", booked_on: "" }])}>
+            + Add an EMI
+          </button>
           <button type="submit">Save card</button>
           <p className="muted small">
-            {asOf ? `Card used is your limit minus the available limit in the latest card alert (${asOf}). ` : "No card alerts read yet. "}
-            {card && !card.due_day ? "Add the due day (from your statement) to get bill reminders." : "Bill reminders start 5 days before the due day."}
+            {asOf ? `Used is your limit minus the available limit in the latest card alert (${asOf}). ` : "No alerts read for this card yet. "}
+            {alerts?.last_payment_on ? `Last bill payment seen ${shortDate(alerts.last_payment_on)}. ` : ""}
+            {card && !card.due_day ? "Add the due day (from your statement) to get bill reminders. " : "Bill reminders start 5 days before the due day. "}
+            For EMIs, enter the amount, months, and booking date from the card app&apos;s EMI section.
           </p>
         </form>
       </details>

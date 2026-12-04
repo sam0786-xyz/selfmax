@@ -173,11 +173,11 @@ class MemoryFinance:
     def delete_holding(self, holding_id):
         return self.holding_docs.pop(holding_id, None) is not None
 
-    def card(self):
-        return self.card_doc
+    def cards(self):
+        return list((self.card_doc or {}).values())
 
     def put_card(self, card):
-        self.card_doc = card
+        self.card_doc = {**(self.card_doc or {}), card.key: card}
 
     def parents_entries(self):
         return list(self.parents_docs.values())

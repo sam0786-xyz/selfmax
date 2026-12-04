@@ -25,12 +25,12 @@ class FinanceStore:
     def put_income(self, income: Income) -> None:
         firestore.client().collection(INCOME).document("current").set(income.model_dump(mode="json"))
 
-    def card(self) -> Card | None:
-        snapshot = firestore.client().collection(CARD).document("current").get()
-        return Card.model_validate(snapshot.to_dict()) if snapshot.exists else None
+    def cards(self) -> list[Card]:
+        return [Card.model_validate(doc.to_dict()) for doc in firestore.client().collection(CARD).stream()]
 
     def put_card(self, card: Card) -> None:
-        firestore.client().collection(CARD).document("current").set(card.model_dump(mode="json"))
+        # The IDFC card was saved as "current" before there were several cards.
+        firestore.client().collection(CARD).document("current" if card.key == "idfc" else card.key).set(card.model_dump(mode="json"))
 
     def holdings(self) -> list[Stock | Fund | Deposit]:
         return [HOLDING.validate_python(doc.to_dict()) for doc in self._holdings().stream()]
