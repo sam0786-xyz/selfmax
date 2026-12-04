@@ -241,10 +241,11 @@ A personal training and nutrition tracking system.
 - Meal logging, including photograph-assisted capture (the photo is sent for recognition and not stored).
 - Food items, portions, calories, and macronutrients.
 - Workout plans and workout history.
-- Exercises, sets, repetitions, loads, and progression. Workouts are entered by picking an exercise from a built-in list of common gym exercises and cardio machines (`app/body/exercises.py`; any other name can be typed) and filling in kg and reps for each set, or minutes and optional distance for cardio. The older one-line text log is still accepted.
+- Exercises, sets, repetitions, loads, and progression. Workouts are entered by picking an exercise from a built-in list of common gym exercises and cardio machines (`app/body/exercises.py`; any other name can be typed) and filling in kg and reps for each set, or minutes and optional distance for cardio. After choosing a split, only that split's body parts' exercises are listed (plus names typed earlier for those parts); "Other" combines any parts. The older one-line text log is still accepted.
+- Next-session loads by double progression (`suggest_load` in `app/body/workouts.py`): when every set at the top weight reached 12 reps, add 2.5 kg; when the reps fell away under 6 within the session, drop about 10%; otherwise keep the weight. Steady low reps such as 5x5 keep their weight. Bodyweight exercises get no load suggestion. The workout form shows the suggestion under each exercise with a one-tap "Use".
 - Recovery and activity trends.
-- Weight and body measurements.
-- Dated physique progress photographs, kept in a private Apple Photos album; SELFMAX stores only the date and notes.
+- Weight and body measurements, in a weekly check-in (`body_checkins`: date, bodyweight, waist, whether the photos were taken, and a note).
+- Dated physique progress photographs, kept in a private Apple Photos album; SELFMAX stores only the weekly check-in, never the photos. A Today reminder (`body.weekly_checkin`, keyed by ISO week so a dismissal lasts the week) asks for a check-in a week after the last one, or once training has been logged if there is none yet.
 - Apple Health and Apple Watch integration, subject to user-granted permissions.
 
 #### Recommendation capabilities

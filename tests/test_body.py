@@ -2,8 +2,8 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from app.body.store import get_store
-from app.body.workouts import BodyPart, Workout, format_log, parse_log, summarize_progress, summarize_splits
+from app.body.store import get_checkin_store, get_store
+from app.body.workouts import BodyPart, Suggestion, Workout, format_log, parse_log, suggest_load, summarize_progress, summarize_splits
 from tests.conftest import AUTH, MemoryStore
 
 
@@ -125,6 +125,67 @@ class TestProgress:
         ])
         assert squat.last_top_weight_kg == 100
         assert squat.previous_top_weight_kg == 90
+
+
+class TestLoadSuggestion:
+    @pytest.mark.parametrize(
+        "top, reps, expected",
+        [
+            (20, [12, 12, 12], (Suggestion.INCREASE, 22.5)),  # every set at the target: add a step
+            (20, [12, 11, 10], (Suggestion.KEEP, 20)),  # not there yet: same weight, more reps
+            (20, [8, 6], (Suggestion.KEEP, 20)),
+            (20, [8, 5], (Suggestion.DECREASE, 17.5)),  # a set fell well short: about 10% lighter
+            (100, [6, 4], (Suggestion.DECREASE, 90)),
+            (100, [5, 5, 5], (Suggestion.KEEP, 100)),  # steady low reps: a heavy plan, not a struggle
+            (2.5, [3], (Suggestion.KEEP, 2.5)),  # nothing lighter to drop to
+            (0, [5], None),  # bodyweight
+        ],
+    )
+    def test_double_progression(self, top, reps, expected):
+        assert suggest_load(top, reps) == expected
+
+    def test_progress_uses_sets_at_the_top_weight(self):
+        (row,) = summarize_progress([workout(date(2026, 12, 1), "Row: 40x15, 50x12x2")])
+        assert row.last_top_reps == [12, 12]
+        assert (row.suggestion, row.suggested_weight_kg) == (Suggestion.INCREASE, 52.5)
+        (pullup,) = summarize_progress([workout(date(2026, 12, 1), "Pull-up: 0x10x3")])
+        assert (pullup.suggestion, pullup.suggested_weight_kg) == (None, None)
+
+
+@pytest.fixture
+def checkins(client):
+    memory = MemoryStore(date_field="checked_on")
+    client.app.dependency_overrides[get_checkin_store] = lambda: memory
+    yield memory
+    client.app.dependency_overrides.clear()
+
+
+class TestCheckIns:
+    def test_requires_access(self, client, checkins):
+        assert client.get("/v1/body/checkins").status_code == 401
+        assert client.post("/v1/body/checkins", json={"checked_on": "2026-12-01", "photos_taken": True}).status_code == 401
+
+    def test_add_list_and_delete(self, client, checkins):
+        body = {"checked_on": "2026-12-01", "weight_kg": 72.4, "waist_cm": 81, "photos_taken": True, "notes": "  morning  "}
+        response = client.post("/v1/body/checkins", headers=AUTH, json=body)
+        assert response.status_code == 201
+        saved = response.json()
+        assert (saved["weight_kg"], saved["notes"], saved["provenance"]) == (72.4, "morning", "user_entered")
+        assert [c["id"] for c in client.get("/v1/body/checkins", headers=AUTH).json()] == [saved["id"]]
+        assert client.delete(f"/v1/body/checkins/{saved['id']}", headers=AUTH).status_code == 204
+        assert client.delete(f"/v1/body/checkins/{saved['id']}", headers=AUTH).status_code == 404
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"checked_on": "2026-12-01"},  # nothing recorded
+            {"checked_on": "2026-12-01", "notes": "   "},
+            {"checked_on": "2026-12-01", "weight_kg": 5},
+            {"checked_on": "2099-01-01", "photos_taken": True},  # future
+        ],
+    )
+    def test_invalid_is_422(self, client, checkins, body):
+        assert client.post("/v1/body/checkins", headers=AUTH, json=body).status_code == 422
 
 
 class TestRoutes:

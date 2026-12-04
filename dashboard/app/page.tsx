@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { BodyCard } from "./body";
+import { CheckInCard } from "./checkins";
 import { CardAlerts, CreditCards, Income, InvestmentsCard, ParentsMoneyCard } from "./finance";
 import { GrowthCard } from "./growth";
 import { MealsCard } from "./meals";
@@ -119,7 +120,12 @@ export default function Home() {
             <Tiles finance={finance.state === "ready" || finance.state === "loading" ? finance : { state: "unavailable" }} />
           </>
         )}
-        {signedIn && tab === "body" && <BodyCard />}
+        {signedIn && tab === "body" && (
+          <>
+            <BodyCard />
+            <CheckInCard />
+          </>
+        )}
         {signedIn && tab === "meals" && <MealsCard />}
         {signedIn && tab === "skin" && (
           <>

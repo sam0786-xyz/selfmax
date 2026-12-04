@@ -24,6 +24,9 @@ type ExerciseProgress = {
   last_volume_kg: number;
   previous_top_weight_kg: number | null;
   best_top_weight_kg: number;
+  last_top_reps: number[];
+  suggestion: "increase" | "keep" | "decrease" | null;
+  suggested_weight_kg: number | null;
 };
 
 type Data =
@@ -71,6 +74,20 @@ function formatSets(exercise: Exercise): string {
   return groups.map(({ set, count }) => `${set.weight_kg}x${set.reps}${count > 1 ? `x${count}` : ""}`).join(", ");
 }
 
+// Mirrors exercise_key in app/body/workouts.py.
+const exerciseKey = (name: string) => name.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+
+// Mirrors TARGET_REPS in app/body/workouts.py.
+const TARGET_REPS = 12;
+
+function loadHint(p: ExerciseProgress): string {
+  const last = `Last: ${p.last_top_weight_kg} kg × ${p.last_top_reps.join(", ")}`;
+  if (p.suggestion === "increase") return `${last}. Every set reached ${TARGET_REPS}: go up to ${p.suggested_weight_kg} kg.`;
+  if (p.suggestion === "decrease") return `${last}. Too heavy for now: drop to ${p.suggested_weight_kg} kg and build back up.`;
+  if (p.suggestion === "keep") return `${last}. Stay at ${p.suggested_weight_kg} kg until every set reaches ${TARGET_REPS}.`;
+  return `${last}. Bodyweight: aim for more reps.`;
+}
+
 function today(): string {
   const now = new Date();
   return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -102,7 +119,7 @@ export function BodyCard() {
       )}
       {data.state === "ready" && (
         <>
-          <WorkoutForm splits={data.splits} catalogue={data.catalogue} progress={data.progress} onSaved={refresh} />
+          <WorkoutForm splits={data.splits} catalogue={data.catalogue} progress={data.progress} workouts={data.workouts} onSaved={refresh} />
           {data.progress.length > 0 && (
             <details>
               <summary>Progress</summary>
@@ -116,6 +133,9 @@ export function BodyCard() {
                         <span className="muted"> (was {p.previous_top_weight_kg})</span>
                       )}
                       <span className="muted small"> · best {p.best_top_weight_kg} · {p.sessions}×</span>
+                      {p.suggestion && p.suggestion !== "keep" && (
+                        <span className="small accent"> · next {p.suggested_weight_kg} kg</span>
+                      )}
                     </span>
                   </li>
                 ))}
@@ -171,11 +191,13 @@ function WorkoutForm({
   splits,
   catalogue,
   progress,
+  workouts,
   onSaved,
 }: {
   splits: Record<string, Split>;
   catalogue: CatalogueEntry[];
   progress: ExerciseProgress[];
+  workouts: Workout[];
   onSaved: () => void;
 }) {
   const [parts, setParts] = useState<BodyPart[]>([]);
@@ -269,10 +291,27 @@ function WorkoutForm({
 
   const selected = splitLabel(parts);
   const last = splits[selected];
-  // The trained parts' exercises first, then the rest of the gym.
-  const groupOrder = [...BODY_PARTS].sort((a, b) => Number(!parts.includes(a)) - Number(!parts.includes(b)));
-  const yours = progress.map((p) => p.name).filter((name) => !kinds.has(name));
+  // Only the chosen parts' exercises; "Other" combines any parts.
+  const shownParts = BODY_PARTS.filter((part) => parts.includes(part));
+  const shown = new Set(catalogue.filter((e) => parts.includes(e.body_part)).map((e) => e.name));
+  // Names you typed yourself, from earlier workouts of these parts.
+  const yours = [
+    ...new Set(
+      workouts
+        .filter((w) => w.body_parts.some((part) => parts.includes(part)))
+        .flatMap((w) => w.exercises.map((e) => e.name))
+        .filter((name) => !kinds.has(name)),
+    ),
+  ];
+  const progressByKey = new Map(progress.map((p) => [exerciseKey(p.name), p]));
   const decimal = { inputMode: "decimal" as const };
+
+  // Sets at last time's top weight move to the suggested weight; lighter warm-up sets stay.
+  function applySuggestion(index: number, p: ExerciseProgress) {
+    const entry = entries[index];
+    const sets = entry.sets.map((s) => (Number(s.kg) === p.last_top_weight_kg ? { ...s, kg: String(p.suggested_weight_kg) } : s));
+    update(index, { sets });
+  }
 
   return (
     <form className="stack" onSubmit={submit}>
@@ -310,21 +349,29 @@ function WorkoutForm({
           {!edited && last?.last_performed_on && entries.length > 0 && (
             <p className="muted small">From your last {selected} workout ({last.last_performed_on}). Change what&apos;s different.</p>
           )}
-          {entries.map((entry, index) => (
+          {entries.map((entry, index) => {
+            const p = entry.name ? progressByKey.get(exerciseKey(entry.name)) : undefined;
+            const canUse =
+              p?.suggestion === "increase" || p?.suggestion === "decrease"
+                ? entry.sets.some((s) => Number(s.kg) === p.last_top_weight_kg)
+                : false;
+            // An exercise carried over from last time stays selectable even if it belongs to another part.
+            const extra = entry.name && !entry.custom && !shown.has(entry.name) && !yours.includes(entry.name) ? [entry.name] : [];
+            return (
             <div key={index} className="stack exercise">
               <div className="row search">
                 <select aria-label="Exercise" value={entry.custom ? OTHER : entry.name} onChange={(e) => pick(index, e.target.value)}>
                   <option value="" disabled>
                     Choose an exercise…
                   </option>
-                  {yours.length > 0 && (
+                  {yours.length + extra.length > 0 && (
                     <optgroup label="Your exercises">
-                      {yours.map((name) => (
+                      {[...yours, ...extra].map((name) => (
                         <option key={name}>{name}</option>
                       ))}
                     </optgroup>
                   )}
-                  {groupOrder.map((part) => (
+                  {shownParts.map((part) => (
                     <optgroup key={part} label={splitLabel([part])}>
                       {catalogue
                         .filter((e) => e.body_part === part)
@@ -342,6 +389,16 @@ function WorkoutForm({
                   Remove
                 </button>
               </div>
+              {p && !isCardio(entry) && (
+                <div className="hint">
+                  <span className="muted small">{loadHint(p)}</span>
+                  {canUse && (
+                    <button type="button" className="link quiet" onClick={() => applySuggestion(index, p)}>
+                      Use {p.suggested_weight_kg} kg
+                    </button>
+                  )}
+                </div>
+              )}
               {entry.custom && (
                 <input aria-label="Exercise name" placeholder="Exercise name" value={entry.name} maxLength={80} onChange={(e) => update(index, { name: e.target.value })} />
               )}
@@ -400,7 +457,8 @@ function WorkoutForm({
                 </>
               )}
             </div>
-          ))}
+            );
+          })}
           <button
             type="button"
             className="secondary"

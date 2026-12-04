@@ -14,6 +14,7 @@ Each workout is also tagged with the body parts it trained. A split, such as
 Back + Biceps, is just that set of parts; there is no separate split record.
 """
 
+import math
 import re
 from datetime import date
 from enum import StrEnum
@@ -121,6 +122,20 @@ class Split(StrictModel):
     exercises: list[Exercise]  # the same workout's exercises; empty if never logged
 
 
+# Double progression: stay at a weight until every set at it reaches TARGET_REPS, then add
+# STEP_KG; if the reps fell away under LOW_REPS within the session, drop about 10% and build
+# back up. Steady low reps (such as 5x5) are a deliberate heavy plan and keep their weight.
+TARGET_REPS = 12
+LOW_REPS = 6
+STEP_KG = 2.5
+
+
+class Suggestion(StrEnum):
+    INCREASE = "increase"
+    KEEP = "keep"
+    DECREASE = "decrease"
+
+
 class ExerciseProgress(StrictModel):
     name: str
     sessions: int
@@ -129,6 +144,21 @@ class ExerciseProgress(StrictModel):
     last_volume_kg: float  # sum of weight x reps in the last session
     previous_top_weight_kg: float | None  # top weight in the session before the last
     best_top_weight_kg: float
+    last_top_reps: list[int]  # reps of each set at the top weight in the last session
+    suggestion: Suggestion | None  # None for bodyweight-only exercises
+    suggested_weight_kg: float | None
+
+
+def suggest_load(top_kg: float, reps: list[int]) -> tuple[Suggestion, float] | None:
+    """Next session's weight from the last session's sets at the top weight."""
+    if top_kg <= 0:
+        return None  # bodyweight: progress by adding reps
+    if min(reps) >= TARGET_REPS:
+        return Suggestion.INCREASE, top_kg + STEP_KG
+    lighter = math.floor(top_kg * 0.9 / STEP_KG) * STEP_KG
+    if min(reps) < LOW_REPS and min(reps) < reps[0] and 0 < lighter < top_kg:
+        return Suggestion.DECREASE, lighter
+    return Suggestion.KEEP, top_kg
 
 
 def exercise_key(name: str) -> str:
@@ -229,6 +259,8 @@ def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
         last_workout, last_sets = history[0]
         tops = [max(s.weight_kg for s in sets) for _, sets in history]
         name = next(e.name for e in last_workout.exercises if exercise_key(e.name) == key)
+        top_reps = [s.reps for s in last_sets if s.weight_kg == tops[0]]
+        suggestion, suggested = suggest_load(tops[0], top_reps) or (None, None)
         summaries.append(
             ExerciseProgress(
                 name=name,
@@ -238,6 +270,9 @@ def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
                 last_volume_kg=sum(s.weight_kg * s.reps for s in last_sets),
                 previous_top_weight_kg=tops[1] if len(tops) > 1 else None,
                 best_top_weight_kg=max(tops),
+                last_top_reps=top_reps,
+                suggestion=suggestion,
+                suggested_weight_kg=suggested,
             )
         )
     return sorted(summaries, key=lambda p: (-p.last_performed_on.toordinal(), exercise_key(p.name)))

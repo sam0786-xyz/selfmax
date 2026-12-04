@@ -1,7 +1,8 @@
 from datetime import UTC, date, datetime, timedelta
 
+from app.body.checkins import CheckIn
 from app.body.meals import Meal, MealItem, Targets
-from app.body.recommendations import propose
+from app.body.recommendations import propose, weekly_checkin
 from app.body.workouts import Workout, parse_log
 
 TODAY = date(2026, 12, 20)
@@ -119,3 +120,31 @@ class TestNutrition:
         run = [meal(d, 1800, 90) for d in (1, 2, 3)]
         longer = [meal(d, 1800, 90) for d in (0, 1, 2, 3)]
         assert propose([], run, self.TARGETS, TODAY, NOW)[0].id == propose([], longer, self.TARGETS, TODAY + timedelta(days=1), NOW)[0].id
+
+
+def checkin(days_ago):
+    return CheckIn(
+        id=f"c{days_ago}", domain="body", owner="me", schema_version=1, provenance="user_entered",
+        created_at=NOW, checked_on=TODAY - timedelta(days=days_ago), photos_taken=True,
+    )
+
+
+class TestWeeklyCheckIn:
+    def test_due_a_week_after_the_last(self):
+        assert weekly_checkin([checkin(6)], [], TODAY, NOW) == []
+        (rec,) = weekly_checkin([checkin(7)], [], TODAY, NOW)
+        assert rec.title == "Weekly progress check-in"
+        assert rec.rationale == "Your last check-in was 7 days ago."
+
+    def test_first_reminder_once_training_is_logged(self):
+        assert weekly_checkin([], [], TODAY, NOW) == []
+        (rec,) = weekly_checkin([], [workout(3, CHEST, "Bench: 60x8"), workout(10, BACK, "Row: 50x8")], TODAY, NOW)
+        assert rec.title == "Start weekly progress check-ins"
+        assert rec.evidence[0].source == "body/workouts/w10-0"
+
+    def test_dismissal_lasts_for_the_week(self):
+        def key(day):
+            return weekly_checkin([checkin(14)], [], day, NOW)[0].id
+
+        assert key(TODAY) == key(TODAY - timedelta(days=6))  # Monday to Sunday 20 Dec: one week
+        assert key(TODAY) != key(TODAY + timedelta(days=1))  # a new week asks again

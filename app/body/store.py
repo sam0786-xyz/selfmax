@@ -3,6 +3,7 @@ collections; no other module reads or writes them."""
 
 from google.cloud import firestore as fs
 
+from app.body.checkins import CheckIn
 from app.body.meals import Meal, Targets
 from app.body.workouts import Workout
 from app.platform import firestore
@@ -10,6 +11,7 @@ from app.platform.schemas import Record
 
 WORKOUTS = "body_workouts"
 MEALS = "body_meals"
+CHECKINS = "body_checkins"
 SETTINGS = "body_settings"
 
 
@@ -44,6 +46,10 @@ def get_store() -> DatedStore[Workout]:
 
 def get_meal_store() -> DatedStore[Meal]:
     return DatedStore(MEALS, Meal, "eaten_on")
+
+
+def get_checkin_store() -> DatedStore[CheckIn]:
+    return DatedStore(CHECKINS, CheckIn, "checked_on")
 
 
 class TargetsStore:
