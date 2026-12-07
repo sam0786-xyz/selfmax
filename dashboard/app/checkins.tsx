@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { LineChart } from "./charts";
+
 // Mirrors CheckIn in app/body/checkins.py. The photos themselves stay in Apple Photos.
 type CheckIn = {
   id: string;
@@ -68,7 +70,6 @@ export function CheckInCard() {
   const last = checkins[0];
   const daysSince = last ? daysBetween(last.checked_on, today) : null;
   const due = daysSince === null || daysSince >= DUE_DAYS;
-  const first = checkins[checkins.length - 1];
   const weights = checkins.filter((c) => c.weight_kg !== null);
   const waists = checkins.filter((c) => c.waist_cm !== null);
 
@@ -92,14 +93,8 @@ export function CheckInCard() {
             Once a week, same morning routine: take front, side and back photos in the same light and pose, and save them to your private
             album in Apple Photos. Log the numbers here; the photos never leave your phone.
           </p>
-          {checkins.length > 1 && (weights.length > 1 || waists.length > 1) && (
-            <p className="small change">
-              Since {shortDate(first.checked_on)}:
-              {weights.length > 1 && ` ${signed(weights[0].weight_kg! - weights[weights.length - 1].weight_kg!)} kg`}
-              {weights.length > 1 && waists.length > 1 && ","}
-              {waists.length > 1 && ` ${signed(waists[0].waist_cm! - waists[waists.length - 1].waist_cm!)} cm waist`}
-            </p>
-          )}
+          {weights.length > 1 && <Trend checkins={weights} field="weight_kg" unit="kg" name="Weight" />}
+          {waists.length > 1 && <Trend checkins={waists} field="waist_cm" unit="cm" name="Waist" />}
           {due ? (
             <CheckInForm today={today} onSaved={refresh} />
           ) : (
@@ -149,6 +144,26 @@ export function CheckInCard() {
         </>
       )}
     </section>
+  );
+}
+
+// One measurement across check-ins, oldest first. Weight and waist are separate charts: different units.
+function Trend({ checkins, field, unit, name }: { checkins: CheckIn[]; field: "weight_kg" | "waist_cm"; unit: string; name: string }) {
+  const oldestFirst = [...checkins].reverse();
+  const first = oldestFirst[0];
+  const last = oldestFirst[oldestFirst.length - 1];
+  const change = signed(last[field]! - first[field]!);
+  const long = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+  return (
+    <LineChart
+      label={`${name} at each check-in`}
+      summary={`${name}: ${last[field]} ${unit}, ${change} ${unit} since ${shortDate(first.checked_on)}`}
+      points={oldestFirst.map((c) => ({ value: c[field]!, readout: `${long(c.checked_on)} · ${c[field]} ${unit}` }))}
+      start={shortDate(first.checked_on)}
+      end={shortDate(last.checked_on)}
+      height={120}
+      table={{ head: ["Check-in", name], rows: oldestFirst.map((c) => [long(c.checked_on), `${c[field]} ${unit}`]) }}
+    />
   );
 }
 

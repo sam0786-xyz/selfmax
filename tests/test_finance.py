@@ -109,6 +109,16 @@ class TestRoute:
         assert response.status_code == 200
         assert response.json()["spending_by_category"] == {"Food": 300}
 
+    def test_balance_history_passes_through(self, client, monkeypatch):
+        history = [{"date": "2026-12-01", "balance": 5000}, {"date": "2026-12-02", "balance": 4200}]
+
+        async def fake_fetch():
+            return FinanceSummary.model_validate({**SUMMARY, "balance_history": history})
+
+        monkeypatch.setattr(finance_client, "fetch_summary", fake_fetch)
+        assert client.get("/v1/finance/summary", headers=AUTH).json()["balance_history"] == history
+        assert FinanceSummary.model_validate(SUMMARY).balance_history == []  # an older CFO sends none
+
     def test_unavailable_is_503_error_response(self, client, monkeypatch):
         async def fake_fetch():
             raise FinanceUnavailable("HTTPStatusError 403")

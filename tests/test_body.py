@@ -112,6 +112,7 @@ class TestProgress:
         assert squat.best_top_weight_kg == 110
         assert bench.sessions == 1
         assert bench.previous_top_weight_kg is None
+        assert [(h.performed_on.day, h.weight_kg, h.reps) for h in squat.history] == [(20, 110, 3), (27, 100, 5), (1, 105, 5)]
 
     def test_same_exercise_twice_in_one_workout_is_one_session(self):
         (squat,) = summarize_progress([workout(date(2026, 12, 1), "Squat: 100x5\nSquat: 80x10")])

@@ -2,21 +2,28 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Ring, Sparkline, WeekDots, lastSevenDays } from "./charts";
 import { Icon, IconName } from "./ui";
 
 // One-line summaries of each domain for the Today screen, each with its most common action.
 // Shapes mirror the endpoints each tile reads; see the matching domain component for the full types.
-type FinanceSummary = { current_balance: number; days_left: number; pending_review_count: number; data_updated_at: string | null };
+type FinanceSummary = {
+  current_balance: number;
+  days_left: number;
+  pending_review_count: number;
+  data_updated_at: string | null;
+  balance_history?: { date: string; balance: number }[]; // from CFOs that send it
+};
 type DayTotals = { eaten_on: string; calories_kcal: number; protein_g: number };
 type Targets = { calories_kcal: number | null; protein_g: number | null };
 type Split = { last_performed_on: string | null };
 type Due = { product_id: string };
-type RoutineToday = { routine: "morning" | "evening"; due: Due[]; log: unknown | null };
+type RoutineToday = { routine: "morning" | "evening"; due: Due[]; log: unknown | null; last_7?: boolean[] };
+type WorkoutDay = { performed_on: string };
 type SkinToday = { date: string; morning: RoutineToday; evening: RoutineToday };
 type Observation = { observed_on: string; overall: number };
-type Week = { priorities: { done: boolean }[] };
 
-export type Tab = "today" | "body" | "meals" | "skin" | "more";
+export type Tab = "today" | "body" | "meals" | "skin" | "money";
 export type FinanceTileData = { state: "ready"; summary: FinanceSummary } | { state: "loading" } | { state: "unavailable" };
 
 const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
@@ -57,7 +64,6 @@ function Tile({
   value,
   sub,
   text = false,
-  wide = false,
   children,
 }: {
   tab: Tab;
@@ -66,11 +72,10 @@ function Tile({
   value: React.ReactNode;
   sub: React.ReactNode;
   text?: boolean;
-  wide?: boolean;
   children?: React.ReactNode;
 }) {
   return (
-    <div className={`tile${wide ? " wide" : ""}`}>
+    <div className="tile" data-area={tab}>
       <a href={`#${tab}`} className="tile-link">
         <span className="tile-head">
           <Icon name={icon} /> {title} <Icon name="chevron" size={18} />
@@ -97,27 +102,28 @@ export function Tiles({ finance }: { finance: FinanceTileData }) {
         <MealsTile />
         <BodyTile />
         <SkinTile />
-        <GrowthTile />
       </div>
     </section>
   );
 }
 
 function FinanceTile({ finance }: { finance: FinanceTileData }) {
-  if (finance.state === "loading") return <Tile tab="more" icon="finance" title="Finance" value={loading} sub="Balance" />;
-  if (finance.state === "unavailable") return <Tile tab="more" icon="finance" title="Finance" value="—" sub={unavailable} />;
+  if (finance.state === "loading") return <Tile tab="money" icon="finance" title="Finance" value={loading} sub="Balance" />;
+  if (finance.state === "unavailable") return <Tile tab="money" icon="finance" title="Finance" value="—" sub={unavailable} />;
   const { summary } = finance;
   const synced = summary.data_updated_at
     ? new Date(summary.data_updated_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false })
     : null;
   return (
     <Tile
-      tab="more"
+      tab="money"
       icon="finance"
       title="Finance"
       value={inr.format(summary.current_balance)}
       sub={`${summary.days_left} days left${synced ? ` · synced ${synced}` : ""}`}
-    />
+    >
+      {(summary.balance_history?.length ?? 0) > 1 && <Sparkline values={summary.balance_history!.map((d) => d.balance)} />}
+    </Tile>
   );
 }
 
@@ -132,14 +138,25 @@ function MealsTile() {
   if (data === "error") return <Tile tab="meals" icon="meals" title="Meals" value="—" sub={unavailable} />;
   const [days, targets] = data;
   const today = days.find((day) => day.eaten_on === localDate());
-  const kcal = targets.calories_kcal ? `of ${round(targets.calories_kcal)}` : "today";
+  const kcal = today?.calories_kcal ?? 0;
+  const protein = today?.protein_g ?? 0;
+  const left = targets.calories_kcal ? Math.max(targets.calories_kcal - kcal, 0) : null;
   return (
     <Tile
       tab="meals"
       icon="meals"
       title="Meals"
-      value={`${today ? round(today.calories_kcal) : "0"} kcal`}
-      sub={`${kcal} · ${today ? `${round(today.protein_g)} g protein` : "nothing logged"}`}
+      value={
+        <span className="rings">
+          <Ring value={kcal} target={targets.calories_kcal} label="kcal" />
+          <Ring value={protein} target={targets.protein_g} label="protein" />
+        </span>
+      }
+      sub={
+        today
+          ? `${round(kcal)} kcal${left !== null ? ` · ${round(left)} left` : ""} · ${round(protein)} g protein`
+          : "Nothing logged yet today"
+      }
     >
       {action}
     </Tile>
@@ -147,7 +164,7 @@ function MealsTile() {
 }
 
 function BodyTile() {
-  const [data] = useLoad<[Record<string, Split>]>(["/v1/body/splits"]);
+  const [data] = useLoad<[Record<string, Split>, WorkoutDay[]]>(["/v1/body/splits", "/v1/body/workouts?limit=14"]);
   const action = (
     <a href="#body" className="button-link">
       <Icon name="plus" size={18} /> Log workout
@@ -166,8 +183,11 @@ function BodyTile() {
     );
   }
   const [label, split] = trained[0];
+  const trainedOn = new Set(data[1].map((w) => w.performed_on));
+  const week = lastSevenDays().map(({ date, day }) => ({ day, on: trainedOn.has(date) }));
   return (
     <Tile tab="body" icon="body" title="Body" value={label} sub={`Last workout · ${daysAgo(split.last_performed_on as string)}`} text>
+      <WeekDots days={week} label="Trained" />
       {action}
     </Tile>
   );
@@ -202,39 +222,32 @@ function SkinTile() {
     setSaving(false);
   }
 
+  const letters = lastSevenDays();
+  const dots = today.morning.last_7 && today.evening.last_7 && (
+    <span className="dots-rows">
+      {[today.morning, today.evening].map((routine) => (
+        <span key={routine.routine} className="dots-row">
+          {routine.routine === "morning" ? "AM" : "PM"}
+          <WeekDots days={letters.map(({ day }, i) => ({ day, on: routine.last_7![i] }))} label={`${name(routine)} routine done`} />
+        </span>
+      ))}
+    </span>
+  );
+
   if (!next) {
     const any = today.morning.due.length + today.evening.due.length > 0 || today.morning.log || today.evening.log;
-    return <Tile tab="skin" icon="skin" title="Skin" value={any ? "Routines done" : "No routine yet"} sub={any ? sub : "Set up on the Skin tab"} text />;
+    return (
+      <Tile tab="skin" icon="skin" title="Skin" value={any ? "Routines done" : "No routine yet"} sub={any ? sub : "Set up on the Skin tab"} text>
+        {any ? dots : null}
+      </Tile>
+    );
   }
   return (
     <Tile tab="skin" icon="skin" title="Skin" value={`${name(next)} routine`} sub={`${next.due.length} steps · ${sub}`} text>
+      {dots}
       <button type="button" className="secondary" disabled={saving} onClick={() => done(next)}>
         {saving ? "Saving…" : error ? "Try again" : "Done"}
       </button>
     </Tile>
-  );
-}
-
-function GrowthTile() {
-  const [data] = useLoad<[Week]>(["/v1/growth/weeks/current"]);
-  let sub: React.ReactNode = loading;
-  if (data === "error") sub = unavailable;
-  else if (data !== null) {
-    const priorities = data[0].priorities;
-    sub = priorities.length === 0 ? "No priorities picked this week" : `${priorities.filter((p) => p.done).length} of ${priorities.length} weekly priorities done`;
-  }
-  return (
-    <div className="tile wide">
-      <a href="#more" className="tile-link row-link">
-        <span className="tile-badge">
-          <Icon name="growth" size={22} />
-        </span>
-        <span className="stack">
-          <span className="tile-head">Growth</span>
-          <span className="tile-sub">{sub}</span>
-        </span>
-        <Icon name="chevron" size={18} />
-      </a>
-    </div>
   );
 }

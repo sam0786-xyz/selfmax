@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { HeatGrid, LineChart } from "./charts";
 import { Skeleton } from "./ui";
 
 // Mirror Observation, Comparison and SummaryDraft in app/skin/observations.py.
@@ -31,11 +32,20 @@ const CONCERNS: Concern[] = ["acne", "dryness", "oiliness", "redness", "pigmenta
 const NEXT_LEVEL: Record<string, Level | null> = { none: "mild", mild: "moderate", moderate: "severe", severe: null };
 const ARROW = { better: "↑ better", worse: "↓ worse", same: "≈ same" };
 const RECENT_DAYS = 2; // products used this recently are offered first as suspects
+const LEVEL: Record<Level, number> = { mild: 1, moderate: 2, severe: 3 };
+const LEVEL_NAMES = ["None", "Mild", "Moderate", "Severe"];
+const RATED = 30; // check-ins on the rating timeline
+const WEEKS = 8; // weeks in the concern grid
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const localDate = (date = new Date()) => date.toLocaleDateString("en-CA"); // YYYY-MM-DD
 const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 const concernText = (concerns: ConcernLevel[]) => concerns.map((c) => `${capital(c.concern)} ${c.level}`).join(", ");
+const mondayOf = (iso: string) => {
+  const day = new Date(`${iso}T00:00:00`);
+  day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
+  return localDate(day);
+};
 
 async function errorOf(response: Response): Promise<{ message?: string; request_id?: string }> {
   return response.json().catch(() => ({}));
@@ -137,6 +147,8 @@ export function SkinCheckInCard() {
         />
       )}
 
+      <Trends observations={observations} />
+
       <details>
         <summary>Progress</summary>
         {progress.length === 0 ? (
@@ -216,6 +228,96 @@ export function SkinCheckInCard() {
       </details>
       {error && <p className="error">{error}</p>}
     </section>
+  );
+}
+
+// Overall rating per check-in, with reactions ringed, and each concern's worst level per week.
+function Trends({ observations }: { observations: Observation[] }) {
+  if (observations.length < 2) return null;
+  const rated = observations.slice(0, RATED).reverse(); // oldest first
+  const first = rated[0];
+  const last = rated[rated.length - 1];
+  const change = last.overall - first.overall;
+  const reactions = rated.filter((o) => o.reaction).length;
+  const ratingSummary = `${last.overall}/5 now, ${change === 0 ? "same as" : change > 0 ? `up ${change} from` : `down ${-change} from`} ${shortDate(first.observed_on)}`;
+
+  const thisWeek = mondayOf(localDate());
+  const weeks = Array.from({ length: WEEKS }, (_, i) => {
+    const day = new Date(`${thisWeek}T00:00:00`);
+    day.setDate(day.getDate() - (WEEKS - 1 - i) * 7);
+    return localDate(day);
+  });
+  const byWeek = new Map<string, Observation[]>();
+  observations.forEach((o) => byWeek.set(mondayOf(o.observed_on), [...(byWeek.get(mondayOf(o.observed_on)) ?? []), o]));
+  const worst = (concern: Concern, week: string): number | null => {
+    const list = byWeek.get(week);
+    if (!list) return null;
+    return Math.max(
+      0,
+      ...list.map((o) => {
+        const found = o.concerns.find((c) => c.concern === concern);
+        return found ? LEVEL[found.level] : 0;
+      }),
+    );
+  };
+  const rows = CONCERNS.map((concern) => ({
+    label: capital(concern),
+    cells: weeks.map((week) => {
+      const level = worst(concern, week);
+      const checkins = byWeek.get(week)?.length ?? 0;
+      return {
+        level,
+        readout:
+          level === null
+            ? `Week of ${shortDate(week)} · no check-in`
+            : `Week of ${shortDate(week)} · ${capital(concern)}: ${LEVEL_NAMES[level].toLowerCase()} · worst of ${checkins} check-in${checkins === 1 ? "" : "s"}`,
+      };
+    }),
+  }));
+  const counted = weeks.filter((week) => byWeek.has(week)).length;
+  const seen = rows.map((row) => ({ label: row.label, weeks: row.cells.filter((c) => (c.level ?? 0) > 0).length })).sort((a, b) => b.weeks - a.weeks);
+  const heatSummary = seen[0].weeks ? `${seen[0].label} showed up in ${seen[0].weeks} of ${counted} weeks with a check-in` : `No concerns in the last ${WEEKS} weeks`;
+
+  return (
+    <div className="stack">
+      <div className="section-head">
+        <span className="label">Overall · 1 bad to 5 great</span>
+        {reactions > 0 && (
+          <span className="legend">
+            <i className="key mark" /> Reaction
+          </span>
+        )}
+      </div>
+      <LineChart
+        points={rated.map((o) => ({
+          value: o.overall,
+          readout: `${shortDate(o.observed_on)} · ${o.overall}/5${o.concerns.length ? ` · ${concernText(o.concerns)}` : ""}${o.reaction ? " · reaction" : ""}`,
+        }))}
+        marks={rated.map((o) => o.reaction)}
+        domain={[1, 5]}
+        label="Overall skin rating per check-in"
+        summary={ratingSummary}
+        table={{
+          head: ["Day", "Overall", "Concerns", "Reaction"],
+          rows: rated.map((o) => [shortDate(o.observed_on), `${o.overall}/5`, concernText(o.concerns) || "—", o.reaction ? "Yes" : "—"]),
+        }}
+        start={shortDate(first.observed_on)}
+        end={shortDate(last.observed_on)}
+      />
+      <span className="label">Concerns · worst each week</span>
+      <HeatGrid
+        rows={rows}
+        label={`Skin concerns by week for ${WEEKS} weeks`}
+        summary={heatSummary}
+        table={{
+          head: ["Week of", ...rows.map((row) => row.label)],
+          rows: weeks.map((week, i) => [shortDate(week), ...rows.map((row) => (row.cells[i].level === null ? "—" : LEVEL_NAMES[row.cells[i].level as number]))]),
+        }}
+        start={shortDate(weeks[0])}
+        end="This week"
+        legend={LEVEL_NAMES.map((name, level) => ({ level, name }))}
+      />
+    </div>
   );
 }
 

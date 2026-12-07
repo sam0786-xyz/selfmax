@@ -21,7 +21,7 @@ type Data = { state: "loading" } | { state: "ready"; today: Today } | { state: "
 
 const AGENT_NAMES: Record<string, string> = { finance: "Finance", body: "Body", skin: "Skin", growth: "Growth" };
 const RANK = { high: 0, normal: 1, low: 2 };
-const SHOWN = 3; // the rest behind "Show all"
+const SHOWN = 3; // the rest are grouped by area, one area open at a time
 
 async function loadToday(): Promise<Data> {
   try {
@@ -45,7 +45,7 @@ const nameList = (names: string[]) => (names.length === 1 ? names[0] : `${names.
 
 export function UpNext() {
   const [data, setData] = useState<Data>({ state: "loading" });
-  const [all, setAll] = useState(false);
+  const [area, setArea] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState("");
   const refresh = useCallback(() => loadToday().then(setData), []);
@@ -102,7 +102,11 @@ export function UpNext() {
   }
 
   const recommendations = [...data.today.recommendations].sort((a, b) => RANK[a.priority] - RANK[b.priority]);
-  const shown = all ? recommendations : recommendations.slice(0, SHOWN);
+  const shown = recommendations.slice(0, SHOWN);
+  const groups = new Map<string, Recommendation[]>();
+  recommendations.slice(SHOWN).forEach((r) => groups.set(r.agent, [...(groups.get(r.agent) ?? []), r]));
+  const areas = [...groups.entries()].sort(([, a], [, b]) => b.length - a.length);
+  const opened = area ? groups.get(area) : undefined;
   const down = data.today.agents.filter((agent) => agent.status !== "ok").map((agent) => AGENT_NAMES[agent.domain] ?? agent.domain);
 
   return (
@@ -124,10 +128,30 @@ export function UpNext() {
           ))}
         </div>
       )}
-      {recommendations.length > SHOWN && (
-        <button type="button" className="secondary" onClick={() => setAll(!all)}>
-          {all ? "Show fewer" : `Show all ${recommendations.length}`}
-        </button>
+      {areas.length > 0 && (
+        <div className="stack">
+          <span className="label">More by area</span>
+          <div className="chips">
+            {areas.map(([agent, items]) => (
+              <button
+                type="button"
+                key={agent}
+                className={`chip${area === agent ? " on" : ""}`}
+                aria-expanded={area === agent}
+                onClick={() => setArea(area === agent ? null : agent)}
+              >
+                {AGENT_NAMES[agent] ?? agent} · {items.length}
+              </button>
+            ))}
+          </div>
+          {opened && (
+            <div className="card list">
+              {opened.map((recommendation) => (
+                <Suggestion key={recommendation.id} recommendation={recommendation} decide={decide} />
+              ))}
+            </div>
+          )}
+        </div>
       )}
       {error && <p className="error">{error}</p>}
       {down.length > 0 && (

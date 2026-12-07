@@ -392,10 +392,9 @@ export function InvestmentsCard() {
               </span>
             </div>
           </div>
-          <p className="muted small">
-            {portfolio.allocation.map((a) => `${KIND_NAMES[a.kind]} ${Math.round(a.share * 100)}%`).join(" · ")}
-            {portfolio.unvalued > 0 && ` · ${portfolio.unvalued} counted at cost until priced`}
-          </p>
+          <Allocation allocation={portfolio.allocation} />
+          {portfolio.unvalued > 0 && <p className="muted small">{portfolio.unvalued} counted at cost until priced</p>}
+          <Gains holdings={portfolio.holdings} />
         </>
       )}
       {portfolio.holdings.map((v) =>
@@ -415,6 +414,56 @@ export function InvestmentsCard() {
       {error && <p className="error">{error}</p>}
       <p className="muted small">Official end-of-day prices: NSE (or BSE) closing prices and AMFI NAVs. FD values are estimates from the rate.</p>
     </section>
+  );
+}
+
+// One whole split by kind: a thin bar, with the legend carrying each share.
+function Allocation({ allocation }: { allocation: Portfolio["allocation"] }) {
+  const parts = allocation.filter((a) => a.share > 0);
+  return (
+    <div className="stack">
+      <div className="split" role="img" aria-label={`Allocation: ${parts.map((a) => `${KIND_NAMES[a.kind]} ${Math.round(a.share * 100)}%`).join(", ")}`}>
+        {parts.map((a) => (
+          <span key={a.kind} className={`split-part ${a.kind}`} style={{ flexGrow: a.share }} />
+        ))}
+      </div>
+      <span className="legend split-legend">
+        {parts.map((a) => (
+          <span key={a.kind}>
+            <i className={`swatch ${a.kind}`} /> {KIND_NAMES[a.kind]} {Math.round(a.share * 100)}%
+          </span>
+        ))}
+      </span>
+    </div>
+  );
+}
+
+// Return per holding from a zero line: gains to the right, losses to the left, figure printed.
+function Gains({ holdings }: { holdings: HoldingValue[] }) {
+  const rows = holdings.filter((v) => v.gain !== null && v.gain_pct !== null).sort((a, b) => (b.gain_pct as number) - (a.gain_pct as number));
+  if (rows.length < 2) return null;
+  const most = Math.max(...rows.map((v) => Math.abs(v.gain_pct as number)), 0.1);
+  return (
+    <div className="stack">
+      <span className="label">Return by holding</span>
+      <ul className="diverge">
+        {rows.map((v) => {
+          const share = Math.abs(v.gain_pct as number) / most;
+          const loss = (v.gain as number) < 0;
+          return (
+            <li key={v.holding.id}>
+              <span className="diverge-name">{v.holding.name}</span>
+              <span className="diverge-track" aria-hidden="true">
+                <i className={loss ? "loss" : "gain"} style={{ width: `${share * 50}%` }} />
+              </span>
+              <span className={`diverge-figure${loss ? " down" : ""}`}>
+                {pct(v.gain_pct as number)} · {signed(v.gain as number)}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
@@ -440,7 +489,7 @@ function HoldingRow({ value: v, edit, remove }: { value: HoldingValue; edit: () 
           {v.gain === null || v.gain_pct === null ? `Invested ${inr.format(v.invested)}` : `${signed(v.gain)} (${pct(v.gain_pct)}) on ${inr.format(v.invested)}`}
         </span>
         <span>
-          <button type="button" className="link quiet" onClick={edit}>
+          <button type="button" className="link" onClick={edit}>
             Edit
           </button>{" "}
           <button type="button" className="link" onClick={remove}>
@@ -673,6 +722,45 @@ const PARENTS_KINDS: { kind: ParentsKind; label: string; sign: 1 | -1; hint: str
 ];
 const localToday = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD
 
+// From what they gave, down through each kind of entry, to what is on hand: each step floats
+// between the running totals before and after it; the two totals stand on the baseline.
+function StepDown({ entries, view }: { entries: ParentsEntry[]; view: ParentsView }) {
+  const total = (kind: ParentsKind) => entries.filter((e) => e.kind === kind).reduce((sum, e) => sum + e.amount, 0);
+  const steps: { label: string; amount: number; total?: boolean }[] = [
+    { label: "They gave", amount: total("received"), total: true },
+    { label: "Household", amount: -total("household") },
+    { label: "Gave back", amount: -total("gave_back") },
+    { label: "Theirs", amount: view.held, total: true },
+    { label: "I used", amount: -total("used") },
+    { label: "I put back", amount: total("repaid") },
+    { label: "On hand", amount: view.with_you, total: true },
+  ];
+  let running = 0;
+  const placed = steps
+    .map((step) => {
+      const from = step.total ? 0 : running;
+      const to = step.total ? step.amount : running + step.amount;
+      running = step.total ? step.amount : to;
+      return { ...step, from, to };
+    })
+    .filter((step) => step.total || step.amount !== 0);
+  const top = Math.max(...placed.flatMap((s) => [s.from, s.to]), 1);
+  const at = (v: number) => (Math.max(v, 0) / top) * 100;
+  return (
+    <ul className="steps" aria-label="From what they gave to what is on hand">
+      {placed.map((s) => (
+        <li key={s.label} className={s.total ? "total" : undefined}>
+          <span className="steps-name">{s.label}</span>
+          <span className="steps-track" aria-hidden="true">
+            <i style={{ left: `${Math.min(at(s.from), at(s.to))}%`, width: `${Math.max(Math.abs(at(s.to) - at(s.from)), 0.5)}%` }} />
+          </span>
+          <span className={`steps-figure${!s.total && s.amount < 0 ? " down" : ""}`}>{s.total ? inr.format(s.amount) : signed(s.amount)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function ParentsMoneyCard() {
   const [view, setView] = useState<ParentsView | null | "error">(null);
   const [kind, setKind] = useState<ParentsKind>("received");
@@ -739,6 +827,7 @@ export function ParentsMoneyCard() {
               <span className="value">{inr.format(view.with_you)}</span>
             </div>
           </div>
+          <StepDown entries={view.entries} view={view} />
           {view.owed > 0 && view.owed_since && (
             <p className="small">
               Put {inr.format(view.owed)} back from your next income, before spending or investing more. Owed since{" "}

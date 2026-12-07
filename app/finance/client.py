@@ -47,6 +47,11 @@ class CardSummary(_Contract):
     last_payment_amount: int | None = None
 
 
+class DailyBalance(_Contract):
+    date: date
+    balance: int
+
+
 class FinanceSummary(_Contract):
     """Contract v1 of GET /v1/selfmax/finance-summary (see docs/ARCHITECTURE.md)."""
 
@@ -60,6 +65,7 @@ class FinanceSummary(_Contract):
     data_updated_at: AwareDatetime | None
     card: CardSummary | None = None  # added within v1: the IDFC card; absent from CFOs that do not read card alerts
     cards: list[CardSummary] = []  # added within v1: every card with an alert read
+    balance_history: list[DailyBalance] = []  # added within v1: end-of-day balances for the last 30 days, oldest first
 
     def all_cards(self) -> list[CardSummary]:
         """Every card, from a CFO that sends `cards` or an older one that sends only `card`."""
