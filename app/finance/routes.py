@@ -13,7 +13,7 @@ from app.finance.card import Card, CardIn, CardKey, CardView
 from app.finance.client import FinanceSummary, FinanceUnavailable
 from app.finance.income import Income, IncomeIn, IncomeView
 from app.finance.investments import HOLDING, Deposit, Fund, HoldingIn, Portfolio, Price, PriceCache, Stock, StockIn
-from app.finance.parents import Entry, EntryIn, ParentsView
+from app.finance.parents import Entry, EntryIn, OnHand, OnHandIn, ParentsView
 from app.finance.prices import PricesUnavailable
 from app.finance.store import FinanceStore, get_finance_store
 from app.platform import config
@@ -89,7 +89,14 @@ def put_card(key: CardKey, body: CardIn, store: FinanceStore = Depends(get_finan
 
 @router.get("/parents")
 def get_parents(store: FinanceStore = Depends(get_finance_store)) -> ParentsView:
-    return parents.view(store.parents_entries())
+    return parents.view(store.parents_entries(), store.parents_on_hand())
+
+
+@router.put("/parents/on-hand")
+def put_parents_on_hand(body: OnHandIn, store: FinanceStore = Depends(get_finance_store)) -> ParentsView:
+    on_hand = OnHand(**_record(id="current", schema_version=parents.SCHEMA_VERSION, as_of=_now().date(), **body.model_dump()))
+    store.put_parents_on_hand(on_hand)
+    return parents.view(store.parents_entries(), on_hand)
 
 
 @router.post("/parents/entries", status_code=201)
@@ -101,7 +108,7 @@ def add_parents_entry(body: EntryIn, store: FinanceStore = Depends(get_finance_s
         raise HTTPException(status_code=422, detail=reason)
     entry = Entry(**_record(id=uuid.uuid4().hex, schema_version=parents.SCHEMA_VERSION, **{**body.model_dump(), "note": body.note.strip()}))
     store.put_parents_entry(entry)
-    return parents.view([*entries, entry])
+    return parents.view([*entries, entry], store.parents_on_hand())
 
 
 @router.delete("/parents/entries/{entry_id}", status_code=204)

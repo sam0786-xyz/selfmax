@@ -156,7 +156,7 @@ def test_deposit_must_mature_after_it_starts():
 class MemoryFinance:
     def __init__(self):
         self.income_doc, self.holding_docs, self.price_doc, self.card_doc = None, {}, None, None
-        self.parents_docs = {}
+        self.parents_docs, self.on_hand_doc = {}, None
 
     def income(self):
         return self.income_doc
@@ -187,6 +187,12 @@ class MemoryFinance:
 
     def delete_parents_entry(self, entry_id):
         return self.parents_docs.pop(entry_id, None) is not None
+
+    def parents_on_hand(self):
+        return self.on_hand_doc
+
+    def put_parents_on_hand(self, on_hand):
+        self.on_hand_doc = on_hand
 
     def prices(self):
         return self.price_doc

@@ -291,6 +291,11 @@ p {
   min-width: 0;
 }
 
+/* Amounts with paise: as many columns as fit, so long figures wrap to a new row, never overlap. */
+.stats.wide {
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+}
+
 .stats.four {
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;

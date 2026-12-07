@@ -4,7 +4,7 @@ no other module reads or writes them. Bank transactions and the balance stay in 
 from app.finance.card import Card
 from app.finance.income import Income
 from app.finance.investments import HOLDING, Deposit, Fund, PriceCache, Stock
-from app.finance.parents import Entry
+from app.finance.parents import Entry, OnHand
 from app.platform import firestore
 
 INCOME = "finance_income"
@@ -12,6 +12,7 @@ HOLDINGS = "finance_holdings"
 PRICES = "finance_prices"
 CARD = "finance_card"
 PARENTS = "finance_parents"
+PARENTS_ON_HAND = "finance_parents_on_hand"
 
 
 class FinanceStore:
@@ -57,6 +58,13 @@ class FinanceStore:
             return False
         document.delete()
         return True
+
+    def parents_on_hand(self) -> OnHand | None:
+        snapshot = firestore.client().collection(PARENTS_ON_HAND).document("current").get()
+        return OnHand.model_validate(snapshot.to_dict()) if snapshot.exists else None
+
+    def put_parents_on_hand(self, on_hand: OnHand) -> None:
+        firestore.client().collection(PARENTS_ON_HAND).document("current").set(on_hand.model_dump(mode="json"))
 
     def prices(self) -> PriceCache | None:
         snapshot = firestore.client().collection(PRICES).document("latest").get()
