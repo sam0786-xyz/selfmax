@@ -209,6 +209,7 @@ Authorization: Bearer <Google-signed ID token>
 | `data_updated_at` | When the CFO's data last changed, or `null` |
 | `card` | Optional (added within v1): `available_limit`, `available_limit_at`, `spent_this_month`, `tracking_since` from the IDFC card's purchase alerts, or `null` before any alert is read. Kept for older SELFMAX versions |
 | `cards` | Optional (added within v1): every card with an alert read, each with `key` (`idfc` or `icici`), the fields of `card`, and `total_limit`, `last_payment_on`, `last_payment_amount` where the bank sends them |
+| `balance_history` | Optional (added within v1): end-of-day runway balances for the last 30 days, oldest first, as `date` and `balance`; days before the CFO's oldest kept entry are left out. Today's is the current balance |
 
 Individual transactions, payees, UPI IDs, and debts are never returned.
 

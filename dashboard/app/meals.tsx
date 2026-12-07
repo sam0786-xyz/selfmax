@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { BarChart } from "./charts";
+
 // Mirror MealItem, MealDraft, Meal and DayTotals in app/body/meals.py.
 type MealItem = { name: string; portion: string; calories_kcal: number; protein_g: number; carbs_g: number; fat_g: number };
 type MealDraft = { description: string; items: MealItem[]; model: string };
@@ -33,7 +35,7 @@ async function errorOf(response: Response): Promise<{ message?: string; request_
 async function loadMeals(): Promise<Data> {
   try {
     const responses = await Promise.all(
-      ["/v1/body/meals", "/v1/body/meals/days", "/v1/body/targets"].map((url) => fetch(url, { credentials: "same-origin" })),
+      ["/v1/body/meals", "/v1/body/meals/days?days=14", "/v1/body/targets"].map((url) => fetch(url, { credentials: "same-origin" })),
     );
     const failed = responses.find((response) => !response.ok);
     if (failed) return { state: "unavailable", requestId: (await errorOf(failed)).request_id };
@@ -87,6 +89,80 @@ const EMPTY_ITEM: EditableItem = { name: "", portion: "", calories_kcal: "", pro
 
 function totalOf(items: EditableItem[], field: NumberField): number {
   return items.reduce((sum, item) => sum + (Number(item[field]) || 0), 0);
+}
+
+// The last 14 calendar days, oldest first; a day with no meals logged has no totals.
+function lastFourteen(days: DayTotals[]) {
+  const byDate = new Map(days.map((d) => [d.eaten_on, d]));
+  const now = new Date();
+  return Array.from({ length: 14 }, (_, i) => {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (13 - i));
+    const iso = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    return { date, totals: byDate.get(iso) };
+  });
+}
+
+const longDay = (date: Date) => date.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+
+// Calories and protein for two weeks as two charts (different units never share an axis).
+function Fortnight({ days, targets }: { days: DayTotals[]; targets: Targets }) {
+  const rows = lastFourteen(days);
+  const logged = rows.filter((r) => r.totals);
+  const start = rows[0].date.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  const over = targets.calories_kcal ? logged.filter((r) => r.totals!.calories_kcal > targets.calories_kcal!).length : 0;
+  const reached = targets.protein_g ? logged.filter((r) => r.totals!.protein_g >= targets.protein_g!).length : 0;
+  const readout = (r: (typeof rows)[number], value: (t: DayTotals) => string) =>
+    r.totals ? `${longDay(r.date)} · ${value(r.totals)}` : `${longDay(r.date)} · nothing logged`;
+  const table = {
+    head: ["Day", "kcal", "Protein g"],
+    rows: rows.map((r) => [longDay(r.date), r.totals ? round(r.totals.calories_kcal) : "—", r.totals ? round(r.totals.protein_g) : "—"]),
+  };
+  return (
+    <div className="stack">
+      <div className="section-head">
+        <span className="label">Calories · last 14 days</span>
+        {targets.calories_kcal && (
+          <span className="legend">
+            <i className="key" /> Target {round(targets.calories_kcal)}
+          </span>
+        )}
+      </div>
+      <BarChart
+        label="Calories per day for 14 days"
+        summary={
+          targets.calories_kcal
+            ? `${over} of ${logged.length} logged days over ${round(targets.calories_kcal)} kcal`
+            : `${logged.length} of 14 days logged`
+        }
+        bars={rows.map((r) => ({ value: r.totals?.calories_kcal ?? 0, readout: readout(r, (t) => `${round(t.calories_kcal)} kcal · ${t.meals} meals`) }))}
+        target={targets.calories_kcal}
+        start={start}
+        end="Today"
+        table={table}
+      />
+      <div className="section-head">
+        <span className="label">Protein · last 14 days</span>
+        {targets.protein_g && (
+          <span className="legend">
+            <i className="key" /> Target {round(targets.protein_g)} g
+          </span>
+        )}
+      </div>
+      <BarChart
+        label="Protein per day for 14 days"
+        summary={
+          targets.protein_g
+            ? `${reached} of ${logged.length} logged days reached ${round(targets.protein_g)} g`
+            : `${logged.length} of 14 days logged`
+        }
+        bars={rows.map((r) => ({ value: r.totals?.protein_g ?? 0, readout: readout(r, (t) => `${round(t.protein_g)} g protein`) }))}
+        target={targets.protein_g}
+        start={start}
+        end="Today"
+        table={table}
+      />
+    </div>
+  );
 }
 
 export function MealsCard() {
@@ -147,21 +223,7 @@ export function MealsCard() {
             <p className="muted">Nothing logged today.</p>
           )}
           <MealForm onSaved={refresh} />
-          {data.days.length > 1 && (
-            <details>
-              <summary>Last {data.days.length} days</summary>
-              <ul className="rows">
-                {data.days.map((day) => (
-                  <li key={day.eaten_on}>
-                    <span>{day.eaten_on}</span>
-                    <span>
-                      {round(day.calories_kcal)} kcal <span className="muted small">· P {round(day.protein_g)} g</span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
+          {data.days.length > 1 && <Fortnight days={data.days} targets={data.targets} />}
           <TargetsForm targets={data.targets} onSaved={refresh} />
           {data.meals.length > 0 && (
             <details>

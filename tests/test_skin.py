@@ -151,6 +151,7 @@ class TestLogs:
         day = today(client)["evening"]
         assert [p["name"] for p in day["log"]["skipped"]] == ["Retinol"]
         assert day["streak"] == 1
+        assert day["last_7"] == [False] * 6 + [True]  # oldest first, today last
 
         assert client.delete("/v1/skin/logs/2026-12-02/evening", headers=AUTH).status_code == 204
         assert today(client)["evening"]["log"] is None

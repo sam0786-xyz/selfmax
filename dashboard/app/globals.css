@@ -13,6 +13,20 @@
   --primary: #b4520c;
   --on-primary: #ffffff;
   --primary-soft: rgba(180, 82, 12, 0.1);
+  --chart: #b4520c; /* chart marks; validated inside the light chart lightness band */
+  /* Area hues for icons and chart marks only, never text. Validated as one categorical set in
+     tile order (money, meals, body, skin, growth) against the card, light and dark. */
+  --area-money: #2370cd;
+  --area-meals: #00866c;
+  --area-body: #c75a12;
+  --area-skin: #c0368f;
+  --area-growth: #6a4ce2;
+  /* Investments: allocation parts in fixed order, and the gain/loss diverging pair. */
+  --series-1: #2370cd;
+  --series-2: #c75a12;
+  --series-3: #00866c;
+  --gain: #2370cd;
+  --loss: #d23c3c;
   --positive: #16803c;
   --high: #c2352b;
   --error: #c2352b;
@@ -41,6 +55,17 @@
     --primary: #f0a24f;
     --on-primary: #1f1306;
     --primary-soft: rgba(240, 162, 79, 0.12);
+    --chart: #d9843a; /* a step deeper than --primary: the dark chart lightness band tops out at OKLCH L 0.70 */
+    --area-money: #338ced;
+    --area-meals: #00a888;
+    --area-body: #e76624;
+    --area-skin: #d94fa8;
+    --area-growth: #9887ef;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --gain: #338ced;
+    --loss: #eb6263;
     --positive: #4cc38a;
     --high: #f0786d;
     --error: #f0786d;
@@ -172,6 +197,32 @@ p {
 
 .tabbar a[aria-current="page"] .icon {
   color: var(--primary);
+}
+
+/* Each area's charts and icons wear its hue; text never does. */
+[data-area="money"] {
+  --chart: var(--area-money);
+}
+
+[data-area="meals"] {
+  --chart: var(--area-meals);
+}
+
+[data-area="body"] {
+  --chart: var(--area-body);
+}
+
+[data-area="skin"] {
+  --chart: var(--area-skin);
+}
+
+[data-area="growth"] {
+  --chart: var(--area-growth);
+}
+
+.tabbar a[aria-current="page"][data-area] .icon,
+.tile-head .icon:first-child {
+  color: var(--chart);
 }
 
 .section-head {
@@ -485,9 +536,15 @@ button.link {
   background: none;
   border: 0;
   border-radius: var(--radius-small);
-  color: var(--error);
+  color: var(--muted); /* quiet: Delete, Remove and × ask before acting, so they need no alarm colour */
   font-size: 14px;
   font-weight: 500;
+}
+
+@media (hover: hover) {
+  button.link:not(.quiet):hover {
+    color: var(--text);
+  }
 }
 
 button.link.quiet {
@@ -709,10 +766,6 @@ details.goal {
   min-width: 0;
 }
 
-.tile.wide {
-  grid-column: span 2;
-}
-
 .tile-head {
   display: flex;
   align-items: center;
@@ -756,36 +809,6 @@ details.goal {
   gap: 12px;
   color: inherit;
   text-decoration: none;
-}
-
-.tile-link.row-link {
-  flex-direction: row;
-  align-items: center;
-}
-
-.row-link > .stack {
-  flex: 1;
-  gap: 2px;
-}
-
-.row-link .tile-head {
-  color: var(--text);
-}
-
-.row-link > .icon {
-  color: var(--faint);
-}
-
-.tile-badge {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-field);
-  background: var(--card-low);
-  color: var(--muted);
 }
 
 /* A link that looks like a secondary button (the tile actions that open a screen). */
@@ -889,9 +912,44 @@ button.pick {
 
 .set-row {
   display: grid;
-  grid-template-columns: 48px 1fr 1fr 32px;
+  grid-template-columns: 40px 1fr 1fr 28px;
   align-items: center;
   gap: 8px;
+}
+
+/* − field + as one control: the buttons share the field's border and height. */
+.stepper {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 30px;
+  min-width: 0;
+}
+
+.stepper input {
+  min-width: 0;
+  padding-left: 4px;
+  padding-right: 4px;
+  text-align: center;
+  border-radius: 0;
+}
+
+.stepper button {
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  background: var(--card-low);
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.stepper button:first-child {
+  border-right: 0;
+  border-radius: var(--radius-field) 0 0 var(--radius-field);
+}
+
+.stepper button:last-child {
+  border-left: 0;
+  border-radius: 0 var(--radius-field) var(--radius-field) 0;
 }
 
 /* Last session and the suggested next weight, under the exercise name. */
@@ -916,6 +974,297 @@ button.pick {
   text-align: right;
 }
 
+/* --- Charts: thin marks, a solid hairline grid, text in text colours --- */
+
+.chart-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.readout {
+  min-height: 20px;
+  font-size: 14px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  touch-action: pan-y;
+  border-radius: var(--radius-small);
+}
+
+.chart .grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.chart .tick {
+  fill: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart .series,
+.sparkline .series {
+  fill: none;
+  stroke: var(--chart);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.chart .dot,
+.sparkline .dot {
+  fill: var(--chart);
+  stroke: var(--card);
+  stroke-width: 2;
+}
+
+.chart .cross {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.chart .reference {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.chart .mark {
+  fill: var(--card);
+  stroke: var(--text);
+  stroke-width: 2;
+}
+
+.key.mark {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--text);
+  border-radius: 50%;
+  background: var(--card);
+}
+
+.chart .bar {
+  fill: var(--chart);
+  transition: opacity 140ms var(--ease);
+}
+
+.chart:hover .bar:not(.on),
+.chart:focus-visible .bar:not(.on) {
+  opacity: 0.5;
+}
+
+.numbers {
+  align-self: stretch;
+  width: 100%;
+}
+
+details.numbers > summary {
+  min-height: 36px;
+  padding: 8px 28px 8px 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.numbers table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.numbers th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--faint);
+}
+
+.numbers th:not(:first-child),
+.numbers td:not(:first-child) {
+  text-align: right;
+}
+
+.numbers th,
+.numbers td {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.key {
+  display: inline-block;
+  width: 14px;
+  height: 1px;
+  background: var(--muted);
+}
+
+/* Tile figures: a trend line, two ring meters, or a week of dots. */
+
+.sparkline {
+  display: block;
+  width: 100%;
+}
+
+.rings {
+  display: flex;
+  gap: 12px;
+}
+
+.ring {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.ring-track {
+  fill: none;
+  stroke: var(--card-high);
+}
+
+.ring-fill {
+  fill: none;
+  stroke: var(--chart);
+  stroke-linecap: round;
+}
+
+.week-dots {
+  display: flex;
+  justify-content: space-between;
+  gap: 2px;
+}
+
+.week-dot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--faint);
+}
+
+.week-dot i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--card-high);
+}
+
+.week-dot.on i {
+  background: var(--chart);
+  border-color: var(--chart);
+}
+
+.dots-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dots-row {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+/* Heat grids (training calendar, skin concerns): one hue, stronger with level. */
+
+.heat {
+  display: grid;
+  justify-content: start;
+  gap: 3px;
+  align-items: center;
+  outline-offset: 4px;
+  border-radius: var(--radius-small);
+}
+
+.heat-row {
+  display: contents;
+}
+
+.heat-label {
+  padding-right: 6px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.heat-cell {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 3px;
+  background: var(--card-high);
+}
+
+.heat-cell.l1 {
+  background: color-mix(in srgb, var(--chart) 35%, var(--card));
+}
+
+.heat-cell.l2 {
+  background: color-mix(in srgb, var(--chart) 65%, var(--card));
+}
+
+.heat-cell.l3 {
+  background: var(--chart);
+}
+
+.heat-cell.none {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.heat-cell.on {
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 3px var(--text);
+}
+
+.heat-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.heat-legend {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.heat-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.heat-legend .heat-cell {
+  width: 10px;
+  height: 10px;
+}
+
 /* --- Wide screens: two columns instead of a phone-width strip --- */
 
 @media (min-width: 900px) {
@@ -937,4 +1286,142 @@ button.pick {
     padding-left: 32px;
     padding-right: 32px;
   }
+}
+
+/* --- Money figures: allocation split, return by holding, parents' step-down --- */
+
+.split {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+}
+
+.split-part {
+  min-width: 2px;
+  border-radius: 4px;
+}
+
+.split-legend {
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.split-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.split-part.stock,
+.swatch.stock {
+  background: var(--series-1);
+}
+
+.split-part.fund,
+.swatch.fund {
+  background: var(--series-2);
+}
+
+.split-part.fd,
+.swatch.fd {
+  background: var(--series-3);
+}
+
+.diverge,
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(64px, 1.2fr) auto;
+  align-items: center;
+  gap: 8px 10px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.diverge li,
+.steps li {
+  display: contents;
+}
+
+.diverge-name,
+.steps-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.diverge-figure,
+.steps-figure {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.diverge-track,
+.steps-track {
+  position: relative;
+  height: 12px;
+}
+
+/* Zero sits in the middle; each bar is rounded at its data end, square at zero. */
+.diverge-track::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--muted);
+}
+
+.diverge-track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+}
+
+.diverge-track .gain {
+  left: 50%;
+  border-radius: 0 4px 4px 0;
+  background: var(--gain);
+}
+
+.diverge-track .loss {
+  right: 50%;
+  border-radius: 4px 0 0 4px;
+  background: var(--loss);
+}
+
+.steps-track {
+  border-left: 1px solid var(--muted);
+}
+
+.steps-track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--chart) 45%, var(--card));
+}
+
+.steps .total .steps-track i {
+  border-radius: 0 4px 4px 0;
+  background: var(--chart);
+}
+
+.steps .total .steps-name,
+.steps .total .steps-figure {
+  color: var(--text);
+  font-weight: 500;
 }

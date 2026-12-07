@@ -136,6 +136,15 @@ class Suggestion(StrEnum):
     DECREASE = "decrease"
 
 
+HISTORY_SESSIONS = 12  # top sets kept per exercise for its progress chart
+
+
+class TopSet(StrictModel):
+    performed_on: date
+    weight_kg: float
+    reps: int  # most reps at that weight in the session
+
+
 class ExerciseProgress(StrictModel):
     name: str
     sessions: int
@@ -147,6 +156,7 @@ class ExerciseProgress(StrictModel):
     last_top_reps: list[int]  # reps of each set at the top weight in the last session
     suggestion: Suggestion | None  # None for bodyweight-only exercises
     suggested_weight_kg: float | None
+    history: list[TopSet]  # the top set of each of the last HISTORY_SESSIONS sessions, oldest first
 
 
 def suggest_load(top_kg: float, reps: list[int]) -> tuple[Suggestion, float] | None:
@@ -273,6 +283,10 @@ def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
                 last_top_reps=top_reps,
                 suggestion=suggestion,
                 suggested_weight_kg=suggested,
+                history=[
+                    TopSet(performed_on=w.performed_on, weight_kg=top, reps=max(s.reps for s in sets if s.weight_kg == top))
+                    for (w, sets), top in reversed(list(zip(history, tops, strict=True))[:HISTORY_SESSIONS])
+                ],
             )
         )
     return sorted(summaries, key=lambda p: (-p.last_performed_on.toordinal(), exercise_key(p.name)))

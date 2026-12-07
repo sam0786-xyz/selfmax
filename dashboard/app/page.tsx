@@ -52,12 +52,13 @@ const TABS: { tab: Tab; label: string; icon: IconName }[] = [
   { tab: "body", label: "Body", icon: "body" },
   { tab: "meals", label: "Meals", icon: "meals" },
   { tab: "skin", label: "Skin", icon: "skin" },
-  { tab: "more", label: "More", icon: "more" },
+  { tab: "money", label: "Money", icon: "finance" },
 ];
 
 // The tab lives in the URL hash (#body, #skin, ...), so the back gesture and reloads keep your place.
 function tabFromHash(): Tab {
-  const hash = window.location.hash.slice(1);
+  const raw = window.location.hash.slice(1);
+  const hash = raw === "more" ? "money" : raw; // the old name of the Money tab, from saved links
   return TABS.find((t) => t.tab === hash)?.tab ?? "today";
 }
 
@@ -106,7 +107,7 @@ export default function Home() {
         <span className="date">{date || "\u00a0"}</span>
         <h1>{title}</h1>
       </header>
-      <main className="screen">
+      <main className="screen" data-area={tab === "today" ? undefined : tab}>
         {finance.state === "loading" && !signedInBefore && (
           <>
             <Skeleton lines={4} />
@@ -118,6 +119,7 @@ export default function Home() {
           <>
             <UpNext />
             <Tiles finance={finance.state === "ready" || finance.state === "loading" ? finance : { state: "unavailable" }} />
+            <GrowthCard />
           </>
         )}
         {signedIn && tab === "body" && (
@@ -133,19 +135,18 @@ export default function Home() {
             <SkinCheckInCard />
           </>
         )}
-        {signedIn && tab === "more" && (
+        {signedIn && tab === "money" && (
           <>
             {finance.state === "loading" ? <Skeleton lines={4} /> : <FinanceCard finance={finance} />}
             <ParentsMoneyCard />
             <InvestmentsCard />
-            <GrowthCard />
           </>
         )}
       </main>
       {signedIn && (
         <nav className="tabbar" aria-label="Sections">
           {TABS.map((t) => (
-            <a key={t.tab} href={`#${t.tab}`} aria-current={tab === t.tab ? "page" : undefined}>
+            <a key={t.tab} href={`#${t.tab}`} data-area={t.tab === "today" ? undefined : t.tab} aria-current={tab === t.tab ? "page" : undefined}>
               <Icon name={t.icon} size={22} />
               {t.label}
             </a>

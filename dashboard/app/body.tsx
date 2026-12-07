@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { CalendarGrid, LineChart } from "./charts";
+
 // Mirror BodyPart, Exercise, Workout, Split and ExerciseProgress in app/body/workouts.py, and CatalogueEntry in app/body/exercises.py.
 const BODY_PARTS = ["chest", "back", "shoulders", "biceps", "triceps", "legs", "core", "cardio"] as const;
 type BodyPart = (typeof BODY_PARTS)[number];
@@ -27,6 +29,7 @@ type ExerciseProgress = {
   last_top_reps: number[];
   suggestion: "increase" | "keep" | "decrease" | null;
   suggested_weight_kg: number | null;
+  history: { performed_on: string; weight_kg: number; reps: number }[]; // oldest first
 };
 
 type Data =
@@ -41,7 +44,7 @@ async function errorOf(response: Response): Promise<{ message?: string; request_
 async function loadBody(): Promise<Data> {
   try {
     const responses = await Promise.all(
-      ["/v1/body/workouts", "/v1/body/splits", "/v1/body/workouts/progress", "/v1/body/exercises"].map((url) =>
+      ["/v1/body/workouts?limit=120", "/v1/body/splits", "/v1/body/workouts/progress", "/v1/body/exercises"].map((url) =>
         fetch(url, { credentials: "same-origin" }),
       ),
     );
@@ -108,6 +111,7 @@ export function BodyCard() {
   }
 
   return (
+    <>
     <section className="card">
       <h2>Workouts</h2>
       {data.state === "loading" && <p className="muted">Loading…</p>}
@@ -120,28 +124,6 @@ export function BodyCard() {
       {data.state === "ready" && (
         <>
           <WorkoutForm splits={data.splits} catalogue={data.catalogue} progress={data.progress} workouts={data.workouts} onSaved={refresh} />
-          {data.progress.length > 0 && (
-            <details>
-              <summary>Progress</summary>
-              <ul className="rows">
-                {data.progress.map((p) => (
-                  <li key={p.name}>
-                    <span>{p.name}</span>
-                    <span>
-                      {p.last_top_weight_kg} kg
-                      {p.previous_top_weight_kg !== null && p.last_top_weight_kg !== p.previous_top_weight_kg && (
-                        <span className="muted"> (was {p.previous_top_weight_kg})</span>
-                      )}
-                      <span className="muted small"> · best {p.best_top_weight_kg} · {p.sessions}×</span>
-                      {p.suggestion && p.suggestion !== "keep" && (
-                        <span className="small accent"> · next {p.suggested_weight_kg} kg</span>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
           {data.workouts.length > 0 && (
             <details>
               <summary>History</summary>
@@ -168,12 +150,119 @@ export function BodyCard() {
         </>
       )}
     </section>
+    {data.state === "ready" && data.progress.length > 0 && <StrengthCard progress={data.progress} />}
+    {data.state === "ready" && data.workouts.length > 0 && <TrainingCalendar workouts={data.workouts} />}
+    </>
+  );
+}
+
+const shortDay = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+const longDay = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+
+// The headline for an exercise's line: what changed between its first and last charted session.
+function trend(p: ExerciseProgress): string {
+  const first = p.history[0];
+  const last = p.history[p.history.length - 1];
+  const since = `since ${shortDay(first.performed_on)}`;
+  const kg = Math.round((last.weight_kg - first.weight_kg) * 10) / 10;
+  if (kg > 0) return `Up ${kg} kg ${since}`;
+  if (kg < 0) return `Down ${-kg} kg ${since}`;
+  if (last.reps > first.reps) return `Same weight, ${last.reps - first.reps} more reps ${since}`;
+  return `Same weight ${since}`;
+}
+
+// Top weight per session for one exercise at a time, then every exercise as a list.
+function StrengthCard({ progress }: { progress: ExerciseProgress[] }) {
+  const charted = progress.filter((p) => p.history.length >= 2 && p.last_top_weight_kg > 0);
+  const [name, setName] = useState("");
+  const chosen = charted.find((p) => p.name === name) ?? charted[0];
+  return (
+    <section className="card">
+      <h2>Strength</h2>
+      {chosen ? (
+        <>
+          <select aria-label="Exercise to chart" value={chosen.name} onChange={(e) => setName(e.target.value)}>
+            {charted.map((p) => (
+              <option key={p.name}>{p.name}</option>
+            ))}
+          </select>
+          <LineChart
+            label={`${chosen.name}: top weight per session`}
+            summary={trend(chosen)}
+            points={chosen.history.map((h) => ({ value: h.weight_kg, readout: `${longDay(h.performed_on)} · ${h.weight_kg} kg × ${h.reps}` }))}
+            start={shortDay(chosen.history[0].performed_on)}
+            end={shortDay(chosen.history[chosen.history.length - 1].performed_on)}
+            table={{ head: ["Session", "Top set"], rows: chosen.history.map((h) => [longDay(h.performed_on), `${h.weight_kg} kg × ${h.reps}`]) }}
+          />
+          <p className="small muted">{loadHint(chosen)}</p>
+        </>
+      ) : (
+        <p className="muted small">Log a weighted exercise in two sessions to see its line here.</p>
+      )}
+      <details>
+        <summary>All exercises</summary>
+        <ul className="rows">
+          {progress.map((p) => (
+            <li key={p.name}>
+              <span>{p.name}</span>
+              <span>
+                {p.last_top_weight_kg} kg
+                {p.previous_top_weight_kg !== null && p.last_top_weight_kg !== p.previous_top_weight_kg && (
+                  <span className="muted"> (was {p.previous_top_weight_kg})</span>
+                )}
+                <span className="muted small"> · best {p.best_top_weight_kg} · {p.sessions}×</span>
+                {p.suggestion && p.suggestion !== "keep" && <span className="small accent"> · next {p.suggested_weight_kg} kg</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </section>
+  );
+}
+
+const CALENDAR_WEEKS = 12;
+
+// Twelve weeks of training days, Monday to Sunday down each column, this week on the right.
+function TrainingCalendar({ workouts }: { workouts: Workout[] }) {
+  const byDay = new Map<string, Workout[]>();
+  workouts.forEach((w) => byDay.set(w.performed_on, [...(byDay.get(w.performed_on) ?? []), w]));
+  const today = new Date();
+  const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7));
+  const first = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - (CALENDAR_WEEKS - 1) * 7);
+  const days = Array.from({ length: CALENDAR_WEEKS * 7 }, (_, i) => {
+    const d = new Date(first.getFullYear(), first.getMonth(), first.getDate() + i);
+    const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const trained = byDay.get(iso) ?? [];
+    const future = d > today;
+    return {
+      date: iso,
+      on: trained.length > 0,
+      future,
+      readout: trained.length ? `${longDay(iso)} · ${trained.map((w) => splitLabel(w.body_parts)).join(", ")}` : `${longDay(iso)} · rest`,
+    };
+  });
+  const past = days.filter((d) => !d.future);
+  const trainedDays = past.filter((d) => d.on).length;
+  const perWeek = Math.round((trainedDays / CALENDAR_WEEKS) * 10) / 10;
+  return (
+    <section className="card">
+      <h2>Training calendar</h2>
+      <CalendarGrid
+        label="Training days, last 12 weeks"
+        summary={`${trainedDays} training days in 12 weeks · about ${perWeek} a week`}
+        days={days}
+        start={shortDay(days[0].date)}
+        table={{ head: ["Day", "Trained"], rows: past.filter((d) => d.on).map((d) => [longDay(d.date), d.readout.split(" · ")[1]]) }}
+      />
+    </section>
   );
 }
 
 // One exercise in the form; numbers stay as typed until saved.
 type Entry = { name: string; custom: boolean; sets: { kg: string; reps: string }[]; minutes: string; km: string };
 const OTHER = "__other";
+const KG_STEP = 2.5; // matches STEP_KG in app/body/workouts.py
 const blankSets = (count: number) => Array.from({ length: count }, () => ({ kg: "", reps: "" }));
 const blankEntry = (): Entry => ({ name: "", custom: false, sets: blankSets(3), minutes: "", km: "" });
 
@@ -185,6 +274,37 @@ function fromExercise(exercise: Exercise, known: Set<string>): Entry {
     minutes: exercise.minutes === null ? "" : String(exercise.minutes),
     km: exercise.distance_km === null ? "" : String(exercise.distance_km),
   };
+}
+
+// A number field with − and + either side, for one-handed logging between sets.
+function Stepper({
+  label,
+  unit,
+  step,
+  decimal = false,
+  value,
+  onChange,
+}: {
+  label: string;
+  unit: string;
+  step: number;
+  decimal?: boolean;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const current = Number(value) || 0;
+  const nudge = (by: number) => onChange(String(Math.max(0, Math.round((current + by) * 100) / 100)));
+  return (
+    <span className="stepper">
+      <button type="button" aria-label={`${label}: ${step} less`} disabled={current <= 0} onClick={() => nudge(-step)}>
+        −
+      </button>
+      <input aria-label={label} placeholder={unit} inputMode={decimal ? "decimal" : "numeric"} value={value} onChange={(e) => onChange(e.target.value)} />
+      <button type="button" aria-label={`${label}: ${step} more`} onClick={() => nudge(step)}>
+        +
+      </button>
+    </span>
+  );
 }
 
 function WorkoutForm({
@@ -420,19 +540,20 @@ function WorkoutForm({
                   {entry.sets.map((set, setIndex) => (
                     <div key={setIndex} className="set-row">
                       <span className="muted small">Set {setIndex + 1}</span>
-                      <input
-                        aria-label={`Set ${setIndex + 1} kg`}
-                        placeholder="kg"
-                        {...decimal}
+                      <Stepper
+                        label={`Set ${setIndex + 1} kg`}
+                        unit="kg"
+                        step={KG_STEP}
+                        decimal
                         value={set.kg}
-                        onChange={(e) => update(index, { sets: entry.sets.map((s, i) => (i === setIndex ? { ...s, kg: e.target.value } : s)) })}
+                        onChange={(kg) => update(index, { sets: entry.sets.map((s, i) => (i === setIndex ? { ...s, kg } : s)) })}
                       />
-                      <input
-                        aria-label={`Set ${setIndex + 1} reps`}
-                        placeholder="reps"
-                        inputMode="numeric"
+                      <Stepper
+                        label={`Set ${setIndex + 1} reps`}
+                        unit="reps"
+                        step={1}
                         value={set.reps}
-                        onChange={(e) => update(index, { sets: entry.sets.map((s, i) => (i === setIndex ? { ...s, reps: e.target.value } : s)) })}
+                        onChange={(reps) => update(index, { sets: entry.sets.map((s, i) => (i === setIndex ? { ...s, reps } : s)) })}
                       />
                       <button
                         type="button"
