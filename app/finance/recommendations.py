@@ -30,7 +30,8 @@ async def current(today: date, now: datetime) -> list[Recommendation]:
     income, settings, entries, on_hand = await run_in_threadpool(
         lambda: (store.income(), store.cards(), store.parents_entries(), store.parents_on_hand())
     )
-    return propose(await client.fetch_summary(), today, now, plan.view(income).total, settings) + owed_to_parents(entries, on_hand, today, now)
+    proposed = propose(await client.fetch_summary(), today, now, plan.view(income).total, settings)
+    return proposed + owed_to_parents(entries, on_hand, today, now)
 
 
 def _inr(amount: float) -> str:
