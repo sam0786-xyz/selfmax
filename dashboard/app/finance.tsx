@@ -40,7 +40,9 @@ const exact = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR
 const longDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 const signed = (n: number) => `${n >= 0 ? "+" : "−"}${inr.format(Math.abs(n))}`;
-const pct = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%`;
+const pct = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(2)}%`;
+// Investments keep paise: share prices and small gains move in fractions of a rupee.
+const signedExact = (n: number) => `${n >= 0 ? "+" : "−"}${exact.format(Math.abs(n))}`;
 const KIND_NAMES = { stock: "Stocks & ETFs", fund: "Mutual funds", fd: "Fixed deposits" };
 const SOURCE_NAMES = { nse: "NSE close", bse: "BSE close", amfi: "NAV", manual: "your price" };
 
@@ -376,14 +378,14 @@ export function InvestmentsCard() {
       <h2>Investments</h2>
       {portfolio.holdings.length > 0 && (
         <>
-          <div className="stats">
+          <div className="stats wide">
             <div>
               <span className="label">Value</span>
-              <span className="value">{inr.format(portfolio.value)}</span>
+              <span className="value">{exact.format(portfolio.value)}</span>
             </div>
             <div>
               <span className="label">Invested</span>
-              <span className="value">{inr.format(portfolio.invested)}</span>
+              <span className="value">{exact.format(portfolio.invested)}</span>
             </div>
             <div>
               <span className="label">Gain</span>
@@ -457,7 +459,7 @@ function Gains({ holdings }: { holdings: HoldingValue[] }) {
                 <i className={loss ? "loss" : "gain"} style={{ width: `${share * 50}%` }} />
               </span>
               <span className={`diverge-figure${loss ? " down" : ""}`}>
-                {pct(v.gain_pct as number)} · {signed(v.gain as number)}
+                {pct(v.gain_pct as number)} · {signedExact(v.gain as number)}
               </span>
             </li>
           );
@@ -471,7 +473,7 @@ function HoldingRow({ value: v, edit, remove }: { value: HoldingValue; edit: () 
   const h = v.holding;
   let detail: string;
   if (h.kind === "fd") {
-    detail = `${h.rate}% · matures ${longDate(h.maturity_date)}${v.maturity_value ? ` · ${inr.format(v.maturity_value)} then` : ""} · estimated`;
+    detail = `${h.rate}% · matures ${longDate(h.maturity_date)}${v.maturity_value ? ` · ${exact.format(v.maturity_value)} then` : ""} · estimated`;
   } else {
     const price = v.price ? `${exact.format(v.price.price)} ${SOURCE_NAMES[v.price.source]}, ${shortDate(v.price.as_of)}` : "No price yet";
     const amount = h.kind === "stock" ? `${h.quantity} × avg ${exact.format(h.avg_price)}` : h.units ? `${h.units} units` : "Units not entered yet";
@@ -481,12 +483,12 @@ function HoldingRow({ value: v, edit, remove }: { value: HoldingValue; edit: () 
     <div className="item">
       <div className="workout-head">
         <strong>{h.name}</strong>
-        <span className="tabular">{v.value === null ? inr.format(v.invested) : inr.format(v.value)}</span>
+        <span className="tabular">{exact.format(v.value === null ? v.invested : v.value)}</span>
       </div>
       <div className="muted small">{detail}</div>
       <div className="workout-head">
         <span className={`small${v.gain !== null && v.gain < 0 ? " down" : ""}`}>
-          {v.gain === null || v.gain_pct === null ? `Invested ${inr.format(v.invested)}` : `${signed(v.gain)} (${pct(v.gain_pct)}) on ${inr.format(v.invested)}`}
+          {v.gain === null || v.gain_pct === null ? `Invested ${exact.format(v.invested)}` : `${signedExact(v.gain)} (${pct(v.gain_pct)}) on ${exact.format(v.invested)}`}
         </span>
         <span>
           <button type="button" className="link" onClick={edit}>
@@ -708,53 +710,38 @@ function Picker({ kind, picked, pick }: { kind: "stock" | "fund"; picked: { code
 
 // --- Money held for parents ---
 
-// Mirror ParentsView and EntryIn in app/finance/parents.py.
-type ParentsKind = "received" | "household" | "used" | "repaid" | "gave_back";
+// Mirror ParentsView, EntryIn and OnHandIn in app/finance/parents.py.
+type ParentsKind = "received" | "household" | "gave_back" | "used" | "repaid";
 type ParentsEntry = { id: string; kind: ParentsKind; amount: number; happened_on: string; note: string };
-type ParentsView = { held: number; owed: number; with_you: number; owed_since: string | null; entries: ParentsEntry[] };
+type ParentsView = { held: number; on_hand: number | null; on_hand_on: string | null; owed: number | null; entries: ParentsEntry[] };
 
 const PARENTS_KINDS: { kind: ParentsKind; label: string; sign: 1 | -1; hint: string }[] = [
   { kind: "received", label: "They gave", sign: 1, hint: "e.g. Kept for them" },
   { kind: "household", label: "Household", sign: -1, hint: "What and where, e.g. Groceries at the market" },
-  { kind: "used", label: "I used", sign: -1, hint: "What you took it for" },
-  { kind: "repaid", label: "I put back", sign: 1, hint: "e.g. From salary" },
   { kind: "gave_back", label: "Gave back", sign: -1, hint: "e.g. Sent to mother" },
 ];
+// Kinds from before "You have" replaced them: still listed, no longer counted.
+const OLD_KINDS: Record<string, string> = { used: "I used (old, not counted)", repaid: "I put back (old, not counted)" };
 const localToday = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD
 
-// From what they gave, down through each kind of entry, to what is on hand: each step floats
-// between the running totals before and after it; the two totals stand on the baseline.
-function StepDown({ entries, view }: { entries: ParentsEntry[]; view: ParentsView }) {
-  const total = (kind: ParentsKind) => entries.filter((e) => e.kind === kind).reduce((sum, e) => sum + e.amount, 0);
-  const steps: { label: string; amount: number; total?: boolean }[] = [
-    { label: "They gave", amount: total("received"), total: true },
-    { label: "Household", amount: -total("household") },
-    { label: "Gave back", amount: -total("gave_back") },
-    { label: "Theirs", amount: view.held, total: true },
-    { label: "I used", amount: -total("used") },
-    { label: "I put back", amount: total("repaid") },
-    { label: "On hand", amount: view.with_you, total: true },
-  ];
-  let running = 0;
-  const placed = steps
-    .map((step) => {
-      const from = step.total ? 0 : running;
-      const to = step.total ? step.amount : running + step.amount;
-      running = step.total ? step.amount : to;
-      return { ...step, from, to };
-    })
-    .filter((step) => step.total || step.amount !== 0);
-  const top = Math.max(...placed.flatMap((s) => [s.from, s.to]), 1);
+// Theirs and what you have on one scale; the gap between them is what to put back.
+function Compare({ view }: { view: ParentsView & { on_hand: number; owed: number } }) {
+  const top = Math.max(view.held, view.on_hand, 1);
   const at = (v: number) => (Math.max(v, 0) / top) * 100;
+  const rows = [
+    { label: "Theirs", from: 0, to: view.held, figure: inr.format(view.held), total: true },
+    { label: "You have", from: 0, to: view.on_hand, figure: inr.format(view.on_hand), total: true },
+    ...(view.owed > 0 ? [{ label: "To put back", from: view.on_hand, to: view.held, figure: inr.format(view.owed), total: false }] : []),
+  ];
   return (
-    <ul className="steps" aria-label="From what they gave to what is on hand">
-      {placed.map((s) => (
-        <li key={s.label} className={s.total ? "total" : undefined}>
-          <span className="steps-name">{s.label}</span>
+    <ul className="steps" aria-label={`Theirs ${inr.format(view.held)}, you have ${inr.format(view.on_hand)}`}>
+      {rows.map((r) => (
+        <li key={r.label} className={r.total ? "total" : undefined}>
+          <span className="steps-name">{r.label}</span>
           <span className="steps-track" aria-hidden="true">
-            <i style={{ left: `${Math.min(at(s.from), at(s.to))}%`, width: `${Math.max(Math.abs(at(s.to) - at(s.from)), 0.5)}%` }} />
+            <i style={{ left: `${at(r.from)}%`, width: `${Math.max(at(r.to) - at(r.from), 0.5)}%` }} />
           </span>
-          <span className={`steps-figure${!s.total && s.amount < 0 ? " down" : ""}`}>{s.total ? inr.format(s.amount) : signed(s.amount)}</span>
+          <span className={`steps-figure${r.total ? "" : " down"}`}>{r.figure}</span>
         </li>
       ))}
     </ul>
@@ -767,6 +754,7 @@ export function ParentsMoneyCard() {
   const [amount, setAmount] = useState("");
   const [on, setOn] = useState(localToday);
   const [note, setNote] = useState("");
+  const [have, setHave] = useState("");
   const [error, setError] = useState("");
   const [show, setShow] = useState<ParentsKind | "all">("all");
 
@@ -800,6 +788,14 @@ export function ParentsMoneyCard() {
     await load();
   }
 
+  async function updateHave(event: React.FormEvent) {
+    event.preventDefault();
+    const failed = await send("/v1/finance/parents/on-hand", "PUT", { amount: Number(have) });
+    setError(failed ?? "");
+    if (!failed) setHave("");
+    await load();
+  }
+
   async function remove(entry: ParentsEntry) {
     if (!window.confirm(`Remove ${inr.format(entry.amount)} from ${shortDate(entry.happened_on)}?`)) return;
     setError((await send(`/v1/finance/parents/entries/${entry.id}`, "DELETE")) ?? "");
@@ -808,33 +804,52 @@ export function ParentsMoneyCard() {
 
   const chosen = PARENTS_KINDS.find((k) => k.kind === kind)!;
   const shown = show === "all" ? view.entries : view.entries.filter((e) => e.kind === show);
+  const known = view.on_hand !== null && view.owed !== null;
   return (
     <section className="card">
       <h2>Parents&apos; money</h2>
       {view.entries.length > 0 && (
-        <>
-          <div className="stats">
-            <div>
-              <span className="label">Theirs</span>
-              <span className="value">{inr.format(view.held)}</span>
-            </div>
-            <div>
-              <span className="label">You owe</span>
-              <span className={`value${view.owed > 0 ? " down" : ""}`}>{inr.format(view.owed)}</span>
-            </div>
-            <div>
-              <span className="label">On hand</span>
-              <span className="value">{inr.format(view.with_you)}</span>
-            </div>
+        <div className="stats">
+          <div>
+            <span className="label">Theirs</span>
+            <span className="value">{inr.format(view.held)}</span>
           </div>
-          <StepDown entries={view.entries} view={view} />
-          {view.owed > 0 && view.owed_since && (
-            <p className="small">
-              Put {inr.format(view.owed)} back from your next income, before spending or investing more. Owed since{" "}
-              {shortDate(view.owed_since)}.
-            </p>
-          )}
-        </>
+          <div>
+            <span className="label">You have</span>
+            <span className="value">{view.on_hand === null ? "—" : inr.format(view.on_hand)}</span>
+          </div>
+          <div>
+            <span className="label">To put back</span>
+            <span className={`value${view.owed ? " down" : ""}`}>{view.owed === null ? "—" : inr.format(view.owed)}</span>
+          </div>
+        </div>
+      )}
+      {known && view.entries.length > 0 && <Compare view={view as ParentsView & { on_hand: number; owed: number }} />}
+      {known && (view.owed as number) > 0 && (
+        <p className="small">Put {inr.format(view.owed as number)} back from your next income, before spending or investing more, then update what you have.</p>
+      )}
+      {known && view.on_hand! > view.held && (
+        <p className="muted small">You have {inr.format(view.on_hand! - view.held)} more than is theirs: that part is yours.</p>
+      )}
+      {view.entries.length > 0 && (
+        <form className="stack" onSubmit={updateHave}>
+          <span className="label">
+            {view.on_hand === null ? "How much of their money do you have right now?" : `You have · updated ${shortDate(view.on_hand_on as string)}`}
+          </span>
+          <div className="row">
+            <input
+              aria-label="Amount of their money you have"
+              placeholder={view.on_hand === null ? "₹ amount" : `₹${view.on_hand.toLocaleString("en-IN")}`}
+              inputMode="numeric"
+              value={have}
+              onChange={(e) => setHave(e.target.value.replace(/[^\d]/g, ""))}
+              required
+            />
+            <button type="submit" className="secondary" disabled={have === ""}>
+              Update
+            </button>
+          </div>
+        </form>
       )}
       <details open={view.entries.length === 0}>
         <summary>Add an entry</summary>
@@ -862,8 +877,8 @@ export function ParentsMoneyCard() {
             Add
           </button>
           <p className="muted small">
-            Theirs is what they gave, less household costs and what you gave back. You owe what you used and have not put back. On hand
-            is theirs less what you owe: keep it apart from your spending money.
+            Theirs is what they gave, less household costs and what you gave back. Update You have whenever it changes; whatever is
+            short of theirs is what to put back.
           </p>
         </form>
       </details>
@@ -881,21 +896,22 @@ export function ParentsMoneyCard() {
           {show !== "all" && (
             <p className="small">
               {PARENTS_KINDS.find((k) => k.kind === show)!.label}: {inr.format(shown.reduce((sum, e) => sum + e.amount, 0))} in {shown.length}{" "}
-              {shown.length === 1 ? "entry" : "entries"}. On hand now: {inr.format(view.with_you)}.
+              {shown.length === 1 ? "entry" : "entries"}.
             </p>
           )}
           <ul className="rows">
             {shown.map((e) => {
-              const k = PARENTS_KINDS.find((x) => x.kind === e.kind)!;
+              const k = PARENTS_KINDS.find((x) => x.kind === e.kind);
+              const label = k?.label ?? OLD_KINDS[e.kind] ?? e.kind;
               return (
                 <li key={e.id}>
                   <span>
-                    {shortDate(e.happened_on)} · {k.label}
+                    {shortDate(e.happened_on)} · {label}
                     {e.note && <span className="muted"> · {e.note}</span>}
                   </span>
                   <span style={{ whiteSpace: "nowrap" }}>
-                    <span className={`tabular${k.sign < 0 ? " down" : ""}`}>{signed(k.sign * e.amount)}</span>{" "}
-                    <button type="button" className="link" aria-label={`Remove ${k.label} ${inr.format(e.amount)}`} onClick={() => remove(e)}>
+                    <span className={`tabular${k ? (k.sign < 0 ? " down" : "") : " muted"}`}>{k ? signed(k.sign * e.amount) : inr.format(e.amount)}</span>{" "}
+                    <button type="button" className="link" aria-label={`Remove ${label} ${inr.format(e.amount)}`} onClick={() => remove(e)}>
                       ×
                     </button>
                   </span>

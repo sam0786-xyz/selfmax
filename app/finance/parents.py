@@ -1,15 +1,16 @@
 """Money held for the user's parents, entered by hand.
 
 Parents sometimes give money to keep for them. Household costs they ask for
-are paid from it; anything the user takes for themselves is a loan to be put
-back. Three numbers follow from the entries:
+are paid from it, and some is handed back. Two numbers follow:
 
 - held: what belongs to the parents (received, less household costs and what
-  was handed back);
-- owed: what the user has taken for themselves and not yet put back;
-- with_you: what should still be on hand for them (held less owed).
+  was handed back), from the entries;
+- on hand: what the user says they have of it right now, one amount they update.
 
-Which account the money sits in is not tracked: the CFO sees the bank side.
+What the user has to put back is held less on hand. Entries of the older
+"used" and "repaid" kinds are still listed but no longer counted: the amount on
+hand replaces them. Which account the money sits in is not tracked: the CFO
+sees the bank side.
 """
 
 from datetime import date
@@ -25,9 +26,12 @@ SCHEMA_VERSION = 1
 class Kind(StrEnum):
     RECEIVED = "received"  # they gave money to keep
     HOUSEHOLD = "household"  # paid for something they asked for
-    USED = "used"  # taken for yourself: owed back
-    REPAID = "repaid"  # put back what you took
     GAVE_BACK = "gave_back"  # handed back to them
+    USED = "used"  # older entries only: listed, not counted, not accepted any more
+    REPAID = "repaid"  # older entries only, as above
+
+
+COUNTED = (Kind.RECEIVED, Kind.HOUSEHOLD, Kind.GAVE_BACK)
 
 
 class EntryIn(StrictModel):
@@ -41,14 +45,19 @@ class Entry(Record, EntryIn):
     pass
 
 
-class Totals(StrictModel):
+class OnHandIn(StrictModel):
+    amount: int = Field(ge=0, le=10_000_000)
+
+
+class OnHand(Record, OnHandIn):
+    as_of: date
+
+
+class ParentsView(StrictModel):
     held: int
-    owed: int
-    with_you: int
-
-
-class ParentsView(Totals):
-    owed_since: date | None  # the oldest loan not yet fully put back
+    on_hand: int | None  # None until the user enters it
+    on_hand_on: date | None
+    owed: int | None  # held less on hand, never below zero; None until on hand is entered
     entries: list[Entry]  # newest first
 
 
@@ -56,35 +65,26 @@ def _sum(entries: list[EntryIn], *kinds: Kind) -> int:
     return sum(e.amount for e in entries if e.kind in kinds)
 
 
-def totals(entries: list[EntryIn]) -> Totals:
-    held = _sum(entries, Kind.RECEIVED) - _sum(entries, Kind.HOUSEHOLD, Kind.GAVE_BACK)
-    owed = _sum(entries, Kind.USED) - _sum(entries, Kind.REPAID)
-    return Totals(held=held, owed=owed, with_you=held - owed)
+def held(entries: list[EntryIn]) -> int:
+    return _sum(entries, Kind.RECEIVED) - _sum(entries, Kind.HOUSEHOLD, Kind.GAVE_BACK)
 
 
-def _owed_since(entries: list[EntryIn]) -> date | None:
-    """Repayments clear the oldest loans first."""
-    repaid = _sum(entries, Kind.REPAID)
-    for loan in sorted((e for e in entries if e.kind == Kind.USED), key=lambda e: e.happened_on):
-        if repaid < loan.amount:
-            return loan.happened_on
-        repaid -= loan.amount
-    return None
-
-
-def view(entries: list[Entry]) -> ParentsView:
+def view(entries: list[Entry], on_hand: OnHand | None) -> ParentsView:
+    theirs = held(entries)
     return ParentsView(
-        **totals(entries).model_dump(),
-        owed_since=_owed_since(entries),
+        held=theirs,
+        on_hand=on_hand.amount if on_hand else None,
+        on_hand_on=on_hand.as_of if on_hand else None,
+        owed=max(theirs - on_hand.amount, 0) if on_hand else None,
         entries=sorted(entries, key=lambda e: (e.happened_on, e.created_at), reverse=True),
     )
 
 
 def problem(entries: list[EntryIn], new: EntryIn) -> str | None:
-    """Why the new entry cannot be right, or None: nothing is spent, taken, or put back beyond what there is."""
-    now = totals(entries)
-    if new.kind == Kind.REPAID and new.amount > now.owed:
-        return f"You owe ₹{now.owed:,}. Record a repayment up to that."
-    if new.kind in (Kind.HOUSEHOLD, Kind.USED, Kind.GAVE_BACK) and new.amount > now.with_you:
-        return f"You have ₹{now.with_you:,} of your parents' money on hand. Record only the part paid from it."
+    """Why the new entry cannot be right, or None: nothing is spent or handed back beyond what is theirs."""
+    if new.kind not in COUNTED:
+        return "Update how much you have instead: what you owe is worked out from it."
+    theirs = held(entries)
+    if new.kind != Kind.RECEIVED and new.amount > theirs:
+        return f"₹{theirs:,} of the money is your parents'. Record only the part paid from it."
     return None

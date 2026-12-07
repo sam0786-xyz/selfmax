@@ -21,14 +21,16 @@ BILL_NOTICE_DAYS = 5  # remind about the card bill from this many days before it
 BILL_URGENT_DAYS = 2  # high priority from this many days before
 COLLECT_DAYS_IF_NO_DUE_DAY = 15  # how long the EMI collection reminder runs when the due day is not known
 CARD_USE_SHARE = 0.30  # card balance above this share of the limit is flagged
-OWED_URGENT_DAYS = 30  # money owed to parents for longer than this is high priority
+OWED_URGENT_DAYS = 30  # still owing parents this long after the amount on hand was entered: high priority
 
 
 async def current(today: date, now: datetime) -> list[Recommendation]:
     """Raises client.FinanceUnavailable."""
     store = get_finance_store()
-    income, settings, entries = await run_in_threadpool(lambda: (store.income(), store.cards(), store.parents_entries()))
-    return propose(await client.fetch_summary(), today, now, plan.view(income).total, settings) + owed_to_parents(entries, today, now)
+    income, settings, entries, on_hand = await run_in_threadpool(
+        lambda: (store.income(), store.cards(), store.parents_entries(), store.parents_on_hand())
+    )
+    return propose(await client.fetch_summary(), today, now, plan.view(income).total, settings) + owed_to_parents(entries, on_hand, today, now)
 
 
 def _inr(amount: float) -> str:
@@ -170,23 +172,22 @@ def _card(card: Card, alerts: CardSummary, today: date, now: datetime) -> list[R
     return recommendations
 
 
-def owed_to_parents(entries: list[parents.Entry], today: date, now: datetime) -> list[Recommendation]:
-    view = parents.view(entries)
-    if view.owed <= 0 or view.owed_since is None:
+def owed_to_parents(entries: list[parents.Entry], on_hand: parents.OnHand | None, today: date, now: datetime) -> list[Recommendation]:
+    view = parents.view(entries, on_hand)
+    if not view.owed or view.on_hand_on is None:
         return []
     year, week, _ = today.isocalendar()
-    days = (today - view.owed_since).days
+    since = view.on_hand_on
     return [
         review(
             Domain.FINANCE,
             f"finance.parents_owed:{year}-w{week}",  # at most one a week while something is owed
             f"Put back {_inr(view.owed)} of your parents' money",
-            f"You took {_inr(view.owed)} of the money you keep for your parents for yourself, the oldest part on "
-            f"{view.owed_since.day} {view.owed_since:%b}. Put it back from your next income before spending or investing more, "
-            "then record it as paid back.",
-            f"Your entries under Parents' money: {_inr(view.held)} is theirs, {_inr(view.owed)} of it taken and not yet put back.",
-            [Evidence(source="finance/parents", description="Parents' money entries", observed_at=None)],
+            f"{_inr(view.held)} is theirs and you have {_inr(view.on_hand)} of it (as of {since.day} {since:%b}). "
+            "Put the rest back from your next income before spending or investing more, then update what you have.",
+            f"Parents' money: {_inr(view.held)} is theirs, less the {_inr(view.on_hand)} you said you have.",
+            [Evidence(source="finance/parents", description="Parents' money entries and the amount on hand", observed_at=None)],
             now,
-            priority=Priority.HIGH if days > OWED_URGENT_DAYS else Priority.NORMAL,
+            priority=Priority.HIGH if (today - since).days > OWED_URGENT_DAYS else Priority.NORMAL,
         )
     ]
