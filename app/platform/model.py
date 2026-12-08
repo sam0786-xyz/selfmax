@@ -44,6 +44,7 @@ class Task:
 TASKS = {
     "body.meal_estimate": Task(DataClass.PERSONAL, max_output_tokens=1024),
     "body.meal_photo_estimate": Task(DataClass.PERSONAL, max_output_tokens=1024),
+    "body.meal_recheck": Task(DataClass.PERSONAL, max_output_tokens=1024),  # a corrected meal draft as text, no photo
     "growth.next_steps": Task(DataClass.PERSONAL, max_output_tokens=1024),
     "skin.summary": Task(DataClass.PERSONAL, max_output_tokens=1024),
     "skin.routine_check": Task(DataClass.PERSONAL, max_output_tokens=1024),

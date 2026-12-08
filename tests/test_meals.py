@@ -22,14 +22,15 @@ def store(client):
     client.app.dependency_overrides.clear()
 
 
-def fake_model(monkeypatch, items=None, error=None):
+def fake_model(monkeypatch, items=None, error=None, questions=()):
     sent = []
 
     def call_model(task, system, prompt, schema):
         sent.append((task, prompt))
         if error:
             raise model.ModelUnavailable(error)
-        return MealEstimate(items=[MealItem(**i) for i in (items if items is not None else [ROTI, DAL])]), "test-model"
+        found = [MealItem(**i) for i in (items if items is not None else [ROTI, DAL])]
+        return MealEstimate(items=found, questions=list(questions)), "test-model"
 
     monkeypatch.setattr(model, "call_model", call_model)
     return sent
@@ -46,7 +47,7 @@ class TestEstimate:
         response = client.post("/v1/body/meals/estimate", headers=AUTH, json={"description": "  2 rotis and dal "})
 
         assert response.status_code == 200
-        assert response.json() == {"description": "2 rotis and dal", "items": [ROTI, DAL], "model": "test-model"}
+        assert response.json() == {"description": "2 rotis and dal", "items": [ROTI, DAL], "model": "test-model", "questions": []}
         assert sent == [("body.meal_estimate", "2 rotis and dal")]  # only the description is sent
         assert store.records == {}
 
@@ -70,6 +71,63 @@ class TestEstimate:
     def test_long_description_is_rejected_before_the_model(self, client, store, monkeypatch):
         sent = fake_model(monkeypatch)
         assert client.post("/v1/body/meals/estimate", headers=AUTH, json={"description": "x" * 501}).status_code == 422
+        assert sent == []
+
+
+THREE_ROTIS = {**ROTI, "portion": "3 rotis (~120 g)", "calories_kcal": 360, "protein_g": 12, "carbs_g": 72, "fat_g": 3}
+
+
+class TestRecheck:
+    def body(self, **extra):
+        changed = {**ROTI, "portion": "3 rotis (~120 g)", "changed": True}
+        return {"description": "Rotis and dal", "items": [changed, DAL], **extra}
+
+    def test_sends_the_corrected_items_and_returns_a_new_draft(self, client, store, monkeypatch):
+        sent = fake_model(monkeypatch, items=[THREE_ROTIS, DAL])
+        response = client.post("/v1/body/meals/recheck", headers=AUTH, json=self.body())
+        assert response.status_code == 200
+        assert response.json()["items"] == [THREE_ROTIS, DAL]
+        ((task, prompt),) = sent
+        assert task == "body.meal_recheck"
+        assert prompt.splitlines() == [
+            "Meal: Rotis and dal",
+            "Items:",
+            "- Roti | 3 rotis (~120 g) | 240 kcal, protein 8 g, carbs 48 g, fat 2 g | CHANGED by the user",
+            "- Dal | 1 katori (~150 ml) | 150 kcal, protein 9 g, carbs 20 g, fat 4 g",
+        ]
+        assert store.records == {}
+
+    def test_questions_and_answers(self, client, store, monkeypatch):
+        sent = fake_model(monkeypatch, questions=["Was the dal cooked with ghee?"])
+        asked = client.post("/v1/body/meals/recheck", headers=AUTH, json=self.body()).json()
+        assert asked["questions"] == ["Was the dal cooked with ghee?"]
+
+        answers = [{"question": "Was the dal cooked with ghee?", "answer": "Yes, a spoon of ghee"}]
+        client.post("/v1/body/meals/recheck", headers=AUTH, json=self.body(answers=answers))
+        assert "- Q: Was the dal cooked with ghee? A: Yes, a spoon of ghee" in sent[-1][1]
+
+    def test_an_item_not_estimated_yet(self, client, store, monkeypatch):
+        sent = fake_model(monkeypatch)
+        body = {"description": "Curd", "items": [{"name": "Curd", "portion": "1 bowl", "changed": True}]}
+        assert client.post("/v1/body/meals/recheck", headers=AUTH, json=body).status_code == 200
+        assert "- Curd | 1 bowl | not estimated yet | CHANGED by the user" in sent[0][1]
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"items": []},
+            {"answers": [{"question": "q", "answer": "a"}] * 4},
+            {"answers": [{"question": "q", "answer": "x" * 201}]},
+        ],
+    )
+    def test_invalid_is_rejected_before_the_model(self, client, store, monkeypatch, extra):
+        sent = fake_model(monkeypatch)
+        assert client.post("/v1/body/meals/recheck", headers=AUTH, json=self.body(**extra)).status_code == 422
+        assert sent == []
+
+    def test_requires_access(self, client, store, monkeypatch):
+        sent = fake_model(monkeypatch)
+        assert client.post("/v1/body/meals/recheck", json=self.body()).status_code == 401
         assert sent == []
 
 
@@ -97,7 +155,7 @@ class TestPhotoEstimate:
         response = estimate_photo(client, note=" ate half ")
 
         assert response.status_code == 200
-        assert response.json() == {"description": "Roti with dal", "items": [ROTI, DAL], "model": "test-model"}
+        assert response.json() == {"description": "Roti with dal", "items": [ROTI, DAL], "model": "test-model", "questions": []}
         assert sent == [("body.meal_photo_estimate", "Note from the user: ate half", b"jpeg-bytes")]
         assert store.records == {}
 

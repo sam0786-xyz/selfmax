@@ -25,6 +25,7 @@ type RoutineToday = {
   due: { product_id: string; name: string; brand: string | null }[];
   log: { used: Logged[]; skipped: Logged[] } | null;
   streak: number;
+  last_7: boolean[]; // oldest first, the day shown last
 };
 type SkinToday = { date: string; morning: RoutineToday; evening: RoutineToday };
 type Evidence = "moderate" | "limited";
@@ -33,7 +34,7 @@ type Check = { findings: { products: string[]; issue: string; suggestion: string
 
 type Data =
   | { state: "loading" }
-  | { state: "ready"; today: SkinToday; products: Product[]; routines: Routines; conflicts: Conflict[] }
+  | { state: "ready"; today: SkinToday; day: SkinToday; products: Product[]; routines: Routines; conflicts: Conflict[] }
   | { state: "unavailable"; requestId?: string };
 
 const DAYS = ["M", "T", "W", "T", "F", "S", "S"]; // 0 = Monday, as the API counts
@@ -41,20 +42,34 @@ const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const daysText = (days: number[]) => (days.length === 0 ? "every day" : days.map((d) => DAY_NAMES[d]).join(", "));
 const title = (routine: Routine) => (routine === "morning" ? "Morning" : "Evening");
 const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+const BACKFILL_DAYS = 7; // mirrors BACKFILL_DAYS in app/skin/routines.py
+
+// Today and the days a missed routine can still be logged, newest first, each named with what is missing.
+function dayOptions(today: SkinToday): { date: string; label: string }[] {
+  return Array.from({ length: BACKFILL_DAYS + 1 }, (_, back) => {
+    const d = new Date(`${today.date}T00:00:00`);
+    d.setDate(d.getDate() - back);
+    const iso = d.toLocaleDateString("en-CA");
+    const name = back === 0 ? "Today" : back === 1 ? "Yesterday" : d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+    const index = 6 - back; // position in last_7, which ends today
+    const missing = index >= 0 ? (["morning", "evening"] as Routine[]).filter((r) => !today[r].last_7[index]) : [];
+    const note = index < 0 ? "" : missing.length === 0 ? " · both logged" : ` · ${missing.map(title).join(" and ").toLowerCase()} not logged`;
+    return { date: iso, label: `${name}${note}` };
+  });
+}
 
 async function errorOf(response: Response): Promise<{ message?: string; request_id?: string }> {
   return response.json().catch(() => ({}));
 }
 
-async function loadSkin(): Promise<Data> {
+async function loadSkin(day: string | null): Promise<Data> {
   try {
-    const responses = await Promise.all(
-      ["/v1/skin/today", "/v1/skin/products", "/v1/skin/routines", "/v1/skin/conflicts"].map((url) => fetch(url, { credentials: "same-origin" })),
-    );
+    const urls = ["/v1/skin/today", "/v1/skin/products", "/v1/skin/routines", "/v1/skin/conflicts", ...(day ? [`/v1/skin/today?on=${day}`] : [])];
+    const responses = await Promise.all(urls.map((url) => fetch(url, { credentials: "same-origin" })));
     const failed = responses.find((response) => !response.ok);
     if (failed) return { state: "unavailable", requestId: (await errorOf(failed)).request_id };
-    const [today, products, routines, conflicts] = await Promise.all(responses.map((response) => response.json()));
-    return { state: "ready", today, products, routines, conflicts };
+    const [today, products, routines, conflicts, earlier] = await Promise.all(responses.map((response) => response.json()));
+    return { state: "ready", today, day: earlier ?? today, products, routines, conflicts };
   } catch {
     return { state: "unavailable" };
   }
@@ -65,7 +80,8 @@ type Change = (url: string, method: string, body?: unknown) => Promise<boolean>;
 export function SkinCard() {
   const [data, setData] = useState<Data>({ state: "loading" });
   const [error, setError] = useState("");
-  const refresh = useCallback(() => loadSkin().then(setData), []);
+  const [day, setDay] = useState<string | null>(null); // null: today
+  const refresh = useCallback(() => loadSkin(day).then(setData), [day]);
 
   useEffect(() => {
     refresh();
@@ -96,14 +112,32 @@ export function SkinCard() {
   }
 
   const { today, products, routines, conflicts } = data;
-  // Show the routine that is due next first: morning before 3 pm, evening after.
-  const order: Routine[] = new Date().getHours() < 15 ? ["morning", "evening"] : ["evening", "morning"];
+  const shown = data.day;
+  // Show the routine that is due next first: morning before 3 pm, evening after; an earlier day in order.
+  const order: Routine[] = day === null && new Date().getHours() >= 15 ? ["evening", "morning"] : ["morning", "evening"];
 
   return (
     <section className="card">
       <h2>Routines</h2>
+      <label className="stack">
+        <span className="label">Day</span>
+        <select value={day ?? today.date} onChange={(e) => setDay(e.target.value === today.date ? null : e.target.value)}>
+          {dayOptions(today).map((o) => (
+            <option key={o.date} value={o.date}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
       {order.map((routine) => (
-        <RoutineLog key={routine} date={today.date} today={today[routine]} hasSteps={routines[routine].length > 0} change={change} />
+        <RoutineLog
+          key={`${shown.date}-${routine}`}
+          date={shown.date}
+          today={shown[routine]}
+          earlier={day !== null}
+          hasSteps={routines[routine].length > 0}
+          change={change}
+        />
       ))}
       <RoutineEditor products={products} routines={routines} conflicts={conflicts} change={change} />
       <Products products={products} routines={routines} change={change} />
@@ -113,14 +147,42 @@ export function SkinCard() {
   );
 }
 
-function RoutineLog({ date, today, hasSteps, change }: { date: string; today: RoutineToday; hasSteps: boolean; change: Change }) {
+function RoutineLog({
+  date,
+  today,
+  earlier,
+  hasSteps,
+  change,
+}: {
+  date: string;
+  today: RoutineToday;
+  earlier: boolean;
+  hasSteps: boolean;
+  change: Change;
+}) {
   const [skipped, setSkipped] = useState<string[]>([]);
+  const [editing, setEditing] = useState(false);
   const url = `/v1/skin/logs/${date}/${today.routine}`;
-  const streak = today.streak > 0 ? ` · ${today.streak}-day streak` : "";
+  const streak = !earlier && today.streak > 0 ? ` · ${today.streak}-day streak` : "";
+  // When editing a log, offer what was due that day plus anything logged that is no longer in the routine.
+  const steps = [
+    ...today.due,
+    ...(editing && today.log
+      ? [...today.log.used, ...today.log.skipped].filter((p) => !today.due.some((d) => d.product_id === p.product_id)).map((p) => ({ ...p, brand: null }))
+      : []),
+  ];
+
+  function edit() {
+    setSkipped(today.log ? steps.map((s) => s.product_id).filter((id) => !today.log!.used.some((p) => p.product_id === id)) : []);
+    setEditing(true);
+  }
 
   async function done() {
-    const used = today.due.map((step) => step.product_id).filter((id) => !skipped.includes(id));
-    if (await change(url, "PUT", { used, skipped })) setSkipped([]);
+    const used = steps.map((step) => step.product_id).filter((id) => !skipped.includes(id));
+    if (await change(url, "PUT", { used, skipped: skipped.filter((id) => steps.some((s) => s.product_id === id)) })) {
+      setSkipped([]);
+      setEditing(false);
+    }
   }
 
   return (
@@ -129,21 +191,26 @@ function RoutineLog({ date, today, hasSteps, change }: { date: string; today: Ro
         {title(today.routine)}
         {streak}
       </span>
-      {today.log ? (
+      {today.log && !editing ? (
         <div className="workout-head">
           <span className="small">
             ✓ Done · {today.log.used.map((p) => p.name).join(", ")}
             {today.log.skipped.length > 0 && <span className="muted"> · skipped {today.log.skipped.map((p) => p.name).join(", ")}</span>}
           </span>
-          <button type="button" className="link quiet" onClick={() => change(url, "DELETE")}>
-            Undo
-          </button>
+          <span style={{ whiteSpace: "nowrap" }}>
+            <button type="button" className="link quiet" onClick={edit}>
+              Edit
+            </button>{" "}
+            <button type="button" className="link quiet" onClick={() => change(url, "DELETE")}>
+              Undo
+            </button>
+          </span>
         </div>
-      ) : today.due.length === 0 ? (
-        <p className="muted small">{hasSteps ? "Nothing due today." : "No routine yet: add steps under Routines."}</p>
+      ) : steps.length === 0 ? (
+        <p className="muted small">{hasSteps ? `Nothing due ${earlier ? "that day" : "today"}.` : "No routine yet: add steps under Routines."}</p>
       ) : (
         <>
-          {today.due.map((step) => (
+          {steps.map((step) => (
             <label key={step.product_id} className="check">
               <input
                 type="checkbox"
@@ -158,9 +225,21 @@ function RoutineLog({ date, today, hasSteps, change }: { date: string; today: Ro
               </span>
             </label>
           ))}
-          <button type="button" disabled={skipped.length === today.due.length} onClick={done}>
-            Done{skipped.length > 0 ? ` (skipping ${skipped.length})` : ""}
-          </button>
+          {editing ? (
+            <div className="row even">
+              <button type="button" disabled={skipped.length >= steps.length} onClick={done}>
+                Save
+              </button>
+              <button type="button" className="secondary" onClick={() => setEditing(false)}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button type="button" disabled={skipped.length === steps.length} onClick={done}>
+              {earlier ? `Log for ${shortDate(date)}` : "Done"}
+              {skipped.length > 0 ? ` (skipping ${skipped.length})` : ""}
+            </button>
+          )}
         </>
       )}
     </div>

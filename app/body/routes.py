@@ -8,10 +8,10 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
-from app.body import checkins, meals
+from app.body import checkins, meals, plan
 from app.body.checkins import CheckIn, CheckInIn
 from app.body.exercises import CATALOGUE, CatalogueEntry
-from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto, Targets
+from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto, MealRecheck, Targets
 from app.body.store import DatedStore, TargetsStore, get_checkin_store, get_meal_store, get_store, get_targets_store
 from app.body.workouts import (
     SCHEMA_VERSION,
@@ -79,6 +79,16 @@ def workout_progress(store: DatedStore[Workout] = Depends(get_store)) -> list[Ex
 @router.get("/splits")
 def list_splits(store: DatedStore[Workout] = Depends(get_store)) -> dict[str, Split]:
     return summarize_splits(store.recent(PROGRESS_WINDOW))
+
+
+@router.get("/plan")
+def todays_plan(store: DatedStore[Workout] = Depends(get_store)) -> plan.DayPlan:
+    """Today's split from the weekly routine, with exercises and weights from your own workouts."""
+    return plan.plan_for(_today(), store.recent(PROGRESS_WINDOW))
+
+
+def _today():
+    return datetime.now(config.LOCAL_TZ).date()
 
 
 @router.delete("/workouts/{workout_id}", status_code=204)
@@ -150,6 +160,12 @@ def estimate_meal_photo(body: MealPhoto) -> MealDraft:
         raise HTTPException(status_code=422, detail="The photo could not be read.")
     note = (body.note or "").strip() or None
     return _draft(lambda: meals.estimate_meal_photo(image, note), "No food found in that photo.")
+
+
+@router.post("/meals/recheck")
+def recheck_meal(body: MealRecheck) -> MealDraft:
+    """Estimate a corrected draft again, with the user's answers to any questions. Nothing is stored."""
+    return _draft(lambda: meals.recheck_meal(body), "No food found in that meal.")
 
 
 @router.post("/meals", status_code=201)

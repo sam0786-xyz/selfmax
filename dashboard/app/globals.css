@@ -1430,3 +1430,22 @@ details.numbers > summary {
   color: var(--text);
   font-weight: 500;
 }
+
+/* Today's workout plan: one row per exercise, its target on the right and the reason below. */
+.plan {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.plan li:last-child {
+  border-bottom: 0;
+}
