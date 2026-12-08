@@ -167,6 +167,23 @@ class TestLogs:
         assert log(client, "morning", [a], day=date(2026, 11, 25)).status_code == 200
         assert log(client, "noon", [a]).status_code == 422
 
+    def test_an_earlier_day_can_be_viewed_and_logged(self, client, store):
+        cleanser, retinol = product(client, "Cleanser"), product(client, "Retinol")
+        set_routines(client, evening=[cleanser, {"product_id": retinol, "days": [0]}])  # retinol on Mondays
+        monday = client.get("/v1/skin/today?on=2026-11-30", headers=AUTH).json()
+        assert monday["date"] == "2026-11-30"
+        assert [s["name"] for s in monday["evening"]["due"]] == ["Cleanser", "Retinol"]  # that day's steps
+        assert monday["evening"]["log"] is None
+
+        assert log(client, "evening", [cleanser, retinol], day=date(2026, 11, 30)).status_code == 200
+        assert client.get("/v1/skin/today?on=2026-11-30", headers=AUTH).json()["evening"]["log"] is not None
+        assert today(client)["evening"]["log"] is None  # today is untouched
+        assert today(client)["evening"]["last_7"] == [False, False, False, False, True, False, False]
+
+    def test_earlier_day_outside_the_window_is_422(self, client, store):
+        assert client.get("/v1/skin/today?on=2026-11-24", headers=AUTH).status_code == 422
+        assert client.get("/v1/skin/today?on=2026-12-03", headers=AUTH).status_code == 422
+
 
 def test_streak():
     logged = {date(2026, 12, d) for d in (1, 2)} | {date(2026, 11, 29)}

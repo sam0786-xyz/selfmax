@@ -18,6 +18,9 @@ type Workout = {
 };
 type Split = { body_parts: BodyPart[]; last_performed_on: string | null; log: string; exercises: Exercise[] };
 type CatalogueEntry = { name: string; body_part: BodyPart; kind: "strength" | "cardio" };
+// Mirror PlannedExercise and DayPlan in app/body/plan.py.
+type PlannedExercise = { name: string; body_part: BodyPart | null; sets: number; weight_kg: number | null; reps: string; note: string };
+type DayPlan = { date: string; rest: boolean; body_parts: BodyPart[]; label: string; done: boolean; notes: string[]; exercises: PlannedExercise[] };
 type ExerciseProgress = {
   name: string;
   sessions: number;
@@ -34,7 +37,7 @@ type ExerciseProgress = {
 
 type Data =
   | { state: "loading" }
-  | { state: "ready"; workouts: Workout[]; splits: Record<string, Split>; progress: ExerciseProgress[]; catalogue: CatalogueEntry[] }
+  | { state: "ready"; workouts: Workout[]; splits: Record<string, Split>; progress: ExerciseProgress[]; catalogue: CatalogueEntry[]; plan: DayPlan }
   | { state: "unavailable"; requestId?: string };
 
 async function errorOf(response: Response): Promise<{ message?: string; request_id?: string }> {
@@ -44,14 +47,14 @@ async function errorOf(response: Response): Promise<{ message?: string; request_
 async function loadBody(): Promise<Data> {
   try {
     const responses = await Promise.all(
-      ["/v1/body/workouts?limit=120", "/v1/body/splits", "/v1/body/workouts/progress", "/v1/body/exercises"].map((url) =>
+      ["/v1/body/workouts?limit=120", "/v1/body/splits", "/v1/body/workouts/progress", "/v1/body/exercises", "/v1/body/plan"].map((url) =>
         fetch(url, { credentials: "same-origin" }),
       ),
     );
     const failed = responses.find((response) => !response.ok);
     if (failed) return { state: "unavailable", requestId: (await errorOf(failed)).request_id };
-    const [workouts, splits, progress, catalogue] = await Promise.all(responses.map((response) => response.json()));
-    return { state: "ready", workouts, splits, progress, catalogue };
+    const [workouts, splits, progress, catalogue, plan] = await Promise.all(responses.map((response) => response.json()));
+    return { state: "ready", workouts, splits, progress, catalogue, plan };
   } catch {
     return { state: "unavailable" };
   }
@@ -98,6 +101,7 @@ function today(): string {
 
 export function BodyCard() {
   const [data, setData] = useState<Data>({ state: "loading" });
+  const [preset, setPreset] = useState<{ plan: DayPlan; count: number } | null>(null); // count remounts the form
   const refresh = useCallback(() => loadBody().then(setData), []);
 
   useEffect(() => {
@@ -110,9 +114,15 @@ export function BodyCard() {
     refresh();
   }
 
+  function start(plan: DayPlan) {
+    setPreset({ plan, count: (preset?.count ?? 0) + 1 });
+    requestAnimationFrame(() => document.getElementById("workouts")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
   return (
     <>
-    <section className="card">
+    {data.state === "ready" && <PlanCard plan={data.plan} start={start} />}
+    <section className="card" id="workouts">
       <h2>Workouts</h2>
       {data.state === "loading" && <p className="muted">Loading…</p>}
       {data.state === "unavailable" && (
@@ -123,7 +133,18 @@ export function BodyCard() {
       )}
       {data.state === "ready" && (
         <>
-          <WorkoutForm splits={data.splits} catalogue={data.catalogue} progress={data.progress} workouts={data.workouts} onSaved={refresh} />
+          <WorkoutForm
+            key={preset?.count ?? 0}
+            preset={preset?.plan}
+            splits={data.splits}
+            catalogue={data.catalogue}
+            progress={data.progress}
+            workouts={data.workouts}
+            onSaved={() => {
+              setPreset(null);
+              refresh();
+            }}
+          />
           {data.workouts.length > 0 && (
             <details>
               <summary>History</summary>
@@ -153,6 +174,51 @@ export function BodyCard() {
     {data.state === "ready" && data.progress.length > 0 && <StrengthCard progress={data.progress} />}
     {data.state === "ready" && data.workouts.length > 0 && <TrainingCalendar workouts={data.workouts} />}
     </>
+  );
+}
+
+// Today's split from the weekly routine, with what to do and at what weight.
+function PlanCard({ plan, start }: { plan: DayPlan; start: (plan: DayPlan) => void }) {
+  const weekday = new Date(`${plan.date}T00:00:00`).toLocaleDateString("en-IN", { weekday: "long" });
+  return (
+    <section className="card">
+      <div className="section-head">
+        <h2>Today&apos;s plan</h2>
+        {plan.done && <span className="count">Logged ✓</span>}
+      </div>
+      <span className="label">
+        {weekday} · {plan.label}
+      </span>
+      {plan.notes.map((note) => (
+        <p key={note} className="muted small">
+          {note}
+        </p>
+      ))}
+      {plan.exercises.length > 0 && (
+        <ul className="plan">
+          {plan.exercises.map((e) => (
+            <li key={e.name}>
+              <div className="workout-head">
+                <strong className="small">{e.name}</strong>
+                <span className="small tabular">
+                  {e.sets} × {e.reps}
+                  {e.weight_kg !== null && e.weight_kg > 0 ? ` @ ${e.weight_kg} kg` : ""}
+                </span>
+              </div>
+              <span className="muted small">{e.note}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!plan.rest && !plan.done && (
+        <button type="button" onClick={() => start(plan)}>
+          Start this workout
+        </button>
+      )}
+      {!plan.rest && (
+        <p className="muted small">Rest about 2 minutes between sets of big lifts, 1 minute for arms. Weights follow your own last sessions.</p>
+      )}
+    </section>
   );
 }
 
@@ -308,23 +374,34 @@ function Stepper({
 }
 
 function WorkoutForm({
+  preset,
   splits,
   catalogue,
   progress,
   workouts,
   onSaved,
 }: {
+  preset?: DayPlan;
   splits: Record<string, Split>;
   catalogue: CatalogueEntry[];
   progress: ExerciseProgress[];
   workouts: Workout[];
   onSaved: () => void;
 }) {
-  const [parts, setParts] = useState<BodyPart[]>([]);
+  const [parts, setParts] = useState<BodyPart[]>(preset?.body_parts ?? []);
   const [other, setOther] = useState(false);
   const [performedOn, setPerformedOn] = useState(today);
-  const [entries, setEntries] = useState<Entry[]>([]);
-  const [edited, setEdited] = useState(false);
+  // From today's plan: each exercise with its planned sets, the weight filled in and the reps left to enter.
+  const [entries, setEntries] = useState<Entry[]>(() =>
+    (preset?.exercises ?? []).map((e) => ({
+      name: e.name,
+      custom: e.body_part === null && !progress.some((p) => p.name === e.name),
+      sets: Array.from({ length: e.sets }, () => ({ kg: e.weight_kg === null ? "" : String(e.weight_kg), reps: "" })),
+      minutes: "",
+      km: "",
+    })),
+  );
+  const [edited, setEdited] = useState(Boolean(preset));
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);

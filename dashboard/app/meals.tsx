@@ -6,7 +6,7 @@ import { BarChart } from "./charts";
 
 // Mirror MealItem, MealDraft, Meal and DayTotals in app/body/meals.py.
 type MealItem = { name: string; portion: string; calories_kcal: number; protein_g: number; carbs_g: number; fat_g: number };
-type MealDraft = { description: string; items: MealItem[]; model: string };
+type MealDraft = { description: string; items: MealItem[]; model: string; questions: string[] };
 type Meal = { id: string; eaten_on: string; description: string; items: MealItem[]; provenance: string };
 type DayTotals = { eaten_on: string; meals: number; calories_kcal: number; protein_g: number; carbs_g: number; fat_g: number };
 type Targets = { calories_kcal: number | null; protein_g: number | null };
@@ -21,7 +21,16 @@ type NumberField = (typeof NUMBERS)[number][0];
 
 // Item fields are edited as text and converted when saving.
 type EditableItem = { name: string; portion: string } & Record<NumberField, string>;
-type Editing = { description: string; model: string | null; fromPhoto: boolean; items: EditableItem[] };
+// checked: each item's name and portion when last estimated, to tell which the user has changed since.
+type Editing = {
+  description: string;
+  model: string | null;
+  fromPhoto: boolean;
+  items: EditableItem[];
+  checked: { name: string; portion: string }[];
+  questions: string[];
+  answers: string[];
+};
 
 type Data =
   | { state: "loading" }
@@ -82,6 +91,18 @@ function editable(item: MealItem): EditableItem {
     protein_g: String(item.protein_g),
     carbs_g: String(item.carbs_g),
     fat_g: String(item.fat_g),
+  };
+}
+
+function fromDraft(draft: MealDraft, fromPhoto: boolean): Editing {
+  return {
+    description: draft.description,
+    model: draft.model,
+    fromPhoto,
+    items: draft.items.map(editable),
+    checked: draft.items.map((item) => ({ name: item.name.trim(), portion: item.portion.trim() })),
+    questions: draft.questions ?? [],
+    answers: [],
   };
 }
 
@@ -272,7 +293,7 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
       });
       if (response.ok) {
         const draft: MealDraft = await response.json();
-        setEditing({ description: draft.description, model: draft.model, fromPhoto: Boolean(photo), items: draft.items.map(editable) });
+        setEditing(fromDraft(draft, Boolean(photo)));
       } else {
         setError((await errorOf(response)).message ?? "Could not estimate the meal.");
       }
@@ -285,7 +306,50 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
 
   function byHand() {
     setError("");
-    setEditing({ description, model: null, fromPhoto: false, items: [{ ...EMPTY_ITEM }] });
+    setEditing({ description, model: null, fromPhoto: false, items: [{ ...EMPTY_ITEM }], checked: [], questions: [], answers: [] });
+  }
+
+  // An item needs checking again once its name or portion differs from what was last estimated.
+  const changed = (index: number) => {
+    const before = editing?.checked[index];
+    const item = editing?.items[index];
+    return !before || !item || before.name !== item.name.trim() || before.portion !== item.portion.trim();
+  };
+  const changedCount = editing ? editing.items.filter((_, i) => changed(i)).length : 0;
+  const answered = editing ? editing.answers.filter((a) => a.trim()).length : 0;
+
+  // Send the corrected draft back, with any answers, for new values and possibly new questions.
+  async function recheck() {
+    if (!editing) return;
+    setBusy(true);
+    setError("");
+    const number = (v: string) => (v.trim() === "" ? null : Number(v));
+    try {
+      const response = await fetch("/v1/body/meals/recheck", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          description: editing.description.trim() || "Meal",
+          items: editing.items.map((item, i) => ({
+            name: item.name.trim(),
+            portion: item.portion.trim(),
+            calories_kcal: number(item.calories_kcal),
+            protein_g: number(item.protein_g),
+            carbs_g: number(item.carbs_g),
+            fat_g: number(item.fat_g),
+            changed: changed(i),
+          })),
+          answers: editing.questions.map((question, i) => ({ question, answer: (editing.answers[i] ?? "").trim() })).filter((a) => a.answer),
+        }),
+      });
+      if (response.ok) setEditing(fromDraft(await response.json(), editing.fromPhoto));
+      else setError((await errorOf(response)).message ?? "Could not check the meal again.");
+    } catch {
+      setError("Could not check the meal again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   function update(index: number, field: keyof EditableItem, value: string) {
@@ -396,11 +460,18 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
               </label>
             ))}
           </div>
+          {editing.model && changed(index) && <span className="muted small">Changed: recheck to update its values.</span>}
           {editing.items.length > 1 && (
             <button
               type="button"
               className="link"
-              onClick={() => setEditing({ ...editing, items: editing.items.filter((_, i) => i !== index) })}
+              onClick={() =>
+                setEditing({
+                  ...editing,
+                  items: editing.items.filter((_, i) => i !== index),
+                  checked: editing.checked.filter((_, i) => i !== index),
+                })
+              }
             >
               Remove
             </button>
@@ -414,9 +485,30 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
         Total: {round(totalOf(editing.items, "calories_kcal"))} kcal · P {round(totalOf(editing.items, "protein_g"))} g · C{" "}
         {round(totalOf(editing.items, "carbs_g"))} g · F {round(totalOf(editing.items, "fat_g"))} g
       </p>
+      {editing.questions.length > 0 && (
+        <div className="stack">
+          <span className="label">{editing.model} asks · answer what you can, then recheck</span>
+          {editing.questions.map((question, i) => (
+            <label key={question} className="stack">
+              <span className="small">{question}</span>
+              <input
+                aria-label={question}
+                maxLength={200}
+                value={editing.answers[i] ?? ""}
+                onChange={(e) => setEditing({ ...editing, answers: editing.questions.map((_, j) => (j === i ? e.target.value : editing.answers[j] ?? "")) })}
+              />
+            </label>
+          ))}
+        </div>
+      )}
+      {(changedCount > 0 || answered > 0) && (
+        <button type="button" disabled={busy || editing.items.some((item) => !item.name.trim() || !item.portion.trim())} onClick={recheck}>
+          {busy ? "Checking…" : editing.model ? `Recheck with Gemini${changedCount ? ` (${changedCount} changed)` : ""}` : "Estimate with Gemini"}
+        </button>
+      )}
       <input aria-label="Date" type="date" value={eatenOn} onChange={(e) => setEatenOn(e.target.value)} required />
-      <button type="submit" disabled={busy}>
-        {busy ? "Saving…" : "Save meal"}
+      <button type="submit" className={changedCount > 0 || answered > 0 ? "secondary" : undefined} disabled={busy}>
+        {busy ? "Saving…" : changedCount > 0 && editing.model ? "Save without rechecking" : "Save meal"}
       </button>
       <button type="button" className="link quiet" onClick={() => setEditing(null)}>
         Discard

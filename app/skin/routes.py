@@ -244,15 +244,16 @@ def check_routines(store: SkinStore = Depends(get_skin_store)) -> CheckDraft:
 
 
 @router.get("/today")
-def skin_today(store: SkinStore = Depends(get_skin_store)) -> SkinToday:
-    today = _today()
+def skin_today(on: date | None = None, store: SkinStore = Depends(get_skin_store)) -> SkinToday:
+    """Today's routines, or an earlier day's (up to BACKFILL_DAYS back) to log one that was missed."""
+    day = _log_date(on) if on else _today()
     products = {p.id: p for p in store.products()}
     routines = store.routines()
-    logs = store.logs_since(today - timedelta(days=STREAK_WINDOW_DAYS))
+    logs = store.logs_since(day - timedelta(days=STREAK_WINDOW_DAYS))
     return SkinToday(
-        date=today,
-        morning=routine_today(RoutineName.MORNING, routines, products, logs, today),
-        evening=routine_today(RoutineName.EVENING, routines, products, logs, today),
+        date=day,
+        morning=routine_today(RoutineName.MORNING, routines, products, logs, day),
+        evening=routine_today(RoutineName.EVENING, routines, products, logs, day),
     )
 
 
