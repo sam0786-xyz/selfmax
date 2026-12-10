@@ -9,7 +9,7 @@ type MealItem = { name: string; portion: string; calories_kcal: number; protein_
 type MealDraft = { description: string; items: MealItem[]; model: string; questions: string[] };
 type Meal = { id: string; eaten_on: string; description: string; items: MealItem[]; provenance: string };
 type DayTotals = { eaten_on: string; meals: number; calories_kcal: number; protein_g: number; carbs_g: number; fat_g: number };
-type Targets = { calories_kcal: number | null; protein_g: number | null };
+type Targets = { calories_kcal: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null };
 
 const NUMBERS = [
   ["calories_kcal", "kcal"],
@@ -201,7 +201,7 @@ export function MealsCard() {
   }
 
   const todayTotals = data.state === "ready" ? data.days.find((day) => day.eaten_on === today()) : undefined;
-  const targets = data.state === "ready" ? data.targets : { calories_kcal: null, protein_g: null };
+  const targets: Targets = data.state === "ready" ? data.targets : { calories_kcal: null, protein_g: null, carbs_g: null, fat_g: null };
 
   return (
     <section className="card">
@@ -216,7 +216,7 @@ export function MealsCard() {
       {data.state === "ready" && (
         <>
           {todayTotals ? (
-            <div className="stats four">
+            <div className="stats wide">
               <div>
                 <span className="label">Today kcal</span>
                 <span className="value">
@@ -233,11 +233,17 @@ export function MealsCard() {
               </div>
               <div>
                 <span className="label">Carbs</span>
-                <span className="value">{round(todayTotals.carbs_g)} g</span>
+                <span className="value">
+                  {round(todayTotals.carbs_g)}
+                  {targets.carbs_g ? <span className="muted small"> / {round(targets.carbs_g)}</span> : null} g
+                </span>
               </div>
               <div>
                 <span className="label">Fat</span>
-                <span className="value">{round(todayTotals.fat_g)} g</span>
+                <span className="value">
+                  {round(todayTotals.fat_g)}
+                  {targets.fat_g ? <span className="muted small"> / {round(targets.fat_g)}</span> : null} g
+                </span>
               </div>
             </div>
           ) : (
@@ -521,6 +527,8 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
 function TargetsForm({ targets, onSaved }: { targets: Targets; onSaved: () => void }) {
   const [calories, setCalories] = useState(targets.calories_kcal?.toString() ?? "");
   const [protein, setProtein] = useState(targets.protein_g?.toString() ?? "");
+  const [carbs, setCarbs] = useState(targets.carbs_g?.toString() ?? "");
+  const [fat, setFat] = useState(targets.fat_g?.toString() ?? "");
   const [message, setMessage] = useState("");
 
   async function save(event: React.FormEvent) {
@@ -529,13 +537,18 @@ function TargetsForm({ targets, onSaved }: { targets: Targets; onSaved: () => vo
       method: "PUT",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ calories_kcal: calories ? Number(calories) : null, protein_g: protein ? Number(protein) : null }),
+      body: JSON.stringify({
+        calories_kcal: calories ? Number(calories) : null,
+        protein_g: protein ? Number(protein) : null,
+        carbs_g: carbs ? Number(carbs) : null,
+        fat_g: fat ? Number(fat) : null,
+      }),
     }).catch(() => null);
     if (response?.ok) {
       setMessage("Saved.");
       onSaved();
     } else {
-      setMessage(response?.status === 422 ? "Calories must be 500-10,000 and protein 10-500 g." : "Could not save the targets.");
+      setMessage(response?.status === 422 ? "Calories must be 500-10,000, protein 10-500 g, carbs 20-1,000 g and fat 10-500 g." : "Could not save the targets.");
     }
   }
 
@@ -553,7 +566,19 @@ function TargetsForm({ targets, onSaved }: { targets: Targets; onSaved: () => vo
             <input inputMode="numeric" value={protein} placeholder="Not set" onChange={(e) => setProtein(e.target.value)} />
           </label>
         </div>
-        <p className="muted small">Today flags 3 logged days in a row under the protein target, or more than 10% over the calorie target.</p>
+        <div className="row even">
+          <label>
+            <span className="label">Carbs limit (g)</span>
+            <input inputMode="numeric" value={carbs} placeholder="Not set" onChange={(e) => setCarbs(e.target.value)} />
+          </label>
+          <label>
+            <span className="label">Fat limit (g)</span>
+            <input inputMode="numeric" value={fat} placeholder="Not set" onChange={(e) => setFat(e.target.value)} />
+          </label>
+        </div>
+        <p className="muted small">
+          Today flags 3 logged days in a row under the protein target, or more than 10% over the calorie, carbs or fat limit.
+        </p>
         <button type="submit">Save targets</button>
         {message && <p className="muted small">{message}</p>}
       </form>

@@ -241,7 +241,7 @@ A personal training and nutrition tracking system.
 
 - Meal logging, including photograph-assisted capture (the photo is sent for recognition and not stored).
 - Food items, portions, calories, and macronutrients.
-- Workout plans and workout history.
+- Workout history, and a daily plan from fixed rules (`app/body/plan.py`, `GET /v1/body/plan`; no model). The routine is Back + Biceps, Chest + Triceps, Shoulders + Legs, each twice a week from Monday, with Sunday as rest. The three splits are a rotation: after a missed day the plan suggests the split after the last one logged, and says so. For the split, it carries on the exercises of the last session of that split at their next-session loads, tops each part up to 3 exercises (2 for arms) from a short list of staples done longest ago first, flags an exercise stuck at one weight for 3 sessions with a swap, and notes a part trained in the last 2 days. Choosing any group in the workout form fills it in with that group's plan (`?parts=`); "Start this workout" does the same for the day's plan.
 - Exercises, sets, repetitions, loads, and progression. Workouts are entered by picking an exercise from a built-in list of common gym exercises and cardio machines (`app/body/exercises.py`; any other name can be typed) and filling in kg and reps for each set, or minutes and optional distance for cardio. After choosing a split, only that split's body parts' exercises are listed (plus names typed earlier for those parts); "Other" combines any parts. The older one-line text log is still accepted.
 - Next-session loads by double progression (`suggest_load` in `app/body/workouts.py`): when every set at the top weight reached 12 reps, add 2.5 kg; when the reps fell away under 6 within the session, drop about 10%; otherwise keep the weight. Steady low reps such as 5x5 keep their weight. Bodyweight exercises get no load suggestion. The workout form shows the suggestion under each exercise with a one-tap "Use".
 - Recovery and activity trends.
@@ -704,7 +704,7 @@ The daily overview (`GET /v1/today`) asks each agent for recommendations every t
 |---|---|---|
 | Body | Training balance | A split trained at least twice has not been trained for 7 days (or nothing at all for 7 days) |
 | Body | Progression stall | An exercise done in the last 14 days has the same top weight for 3 sessions in a row without more reps |
-| Body | Nutrition | 3 logged days in a row, ending yesterday, under the protein target or more than 10% over the calorie target (targets are optional, set in the Meals card) |
+| Body | Nutrition | 3 logged days in a row, ending yesterday, under the protein target, or more than 10% over the calorie, carbs or fat limit (all optional, set in the Meals card) |
 | Finance | Review | The CFO has bank transactions marked for review |
 | Growth | Weekly priorities | No priorities picked yet this week (weeks start Monday) while active goals have open milestones; names last week's unfinished priorities to carry over or drop |
 | Growth | Overdue milestone | An open milestone is past its due date |

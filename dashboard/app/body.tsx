@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CalendarGrid, LineChart } from "./charts";
 
@@ -332,6 +332,17 @@ const KG_STEP = 2.5; // matches STEP_KG in app/body/workouts.py
 const blankSets = (count: number) => Array.from({ length: count }, () => ({ kg: "", reps: "" }));
 const blankEntry = (): Entry => ({ name: "", custom: false, sets: blankSets(3), minutes: "", km: "" });
 
+// A planned exercise with its planned sets, the weight filled in and the reps left to enter.
+function fromPlan(plan: DayPlan, progress: ExerciseProgress[]): Entry[] {
+  return plan.exercises.map((e) => ({
+    name: e.name,
+    custom: e.body_part === null && !progress.some((p) => p.name === e.name),
+    sets: Array.from({ length: e.sets }, () => ({ kg: e.weight_kg === null ? "" : String(e.weight_kg), reps: "" })),
+    minutes: "",
+    km: "",
+  }));
+}
+
 function fromExercise(exercise: Exercise, known: Set<string>): Entry {
   return {
     name: exercise.name,
@@ -391,32 +402,44 @@ function WorkoutForm({
   const [parts, setParts] = useState<BodyPart[]>(preset?.body_parts ?? []);
   const [other, setOther] = useState(false);
   const [performedOn, setPerformedOn] = useState(today);
-  // From today's plan: each exercise with its planned sets, the weight filled in and the reps left to enter.
-  const [entries, setEntries] = useState<Entry[]>(() =>
-    (preset?.exercises ?? []).map((e) => ({
-      name: e.name,
-      custom: e.body_part === null && !progress.some((p) => p.name === e.name),
-      sets: Array.from({ length: e.sets }, () => ({ kg: e.weight_kg === null ? "" : String(e.weight_kg), reps: "" })),
-      minutes: "",
-      km: "",
-    })),
-  );
-  const [edited, setEdited] = useState(Boolean(preset));
+  const [entries, setEntries] = useState<Entry[]>(() => (preset ? fromPlan(preset, progress) : []));
+  const [planned, setPlanned] = useState<DayPlan | null>(preset ?? null); // the plan the entries came from
+  const request = useRef(0); // only the latest group's plan is used
+  const [edited, setEdited] = useState(false);
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const kinds = new Map(catalogue.map((e) => [e.name, e.kind]));
+  // Names you logged as minutes before (an old treadmill name, a sport) are cardio too.
+  const kinds = new Map<string, CatalogueEntry["kind"]>([
+    ...workouts.flatMap((w) => w.exercises.filter((e) => e.minutes !== null).map((e) => [e.name, "cardio"] as const)),
+    ...catalogue.map((e) => [e.name, e.kind] as const),
+  ]);
   // Names logged before that are not in the list, so their progress carries on.
   const known = new Set([...catalogue.map((e) => e.name), ...progress.map((p) => p.name)]);
   const isCardio = (entry: Entry) => kinds.get(entry.name) === "cardio" || (entry.sets.length === 0 && entry.minutes !== "");
 
-  // Start from the last workout of the same split, unless the form has been edited.
-  function choose(nextParts: BodyPart[]) {
+  // Fill in the plan for the chosen group, unless the form has been edited. Without a plan
+  // (cardio only, or offline) start from the last workout of the same split.
+  async function choose(nextParts: BodyPart[]) {
     setParts(nextParts);
     if (edited) return;
+    const id = ++request.current;
     const last = splits[splitLabel(nextParts)]?.exercises ?? [];
-    setEntries(last.length > 0 ? last.map((e) => fromExercise(e, known)) : [blankEntry()]);
+    const fallback = last.length > 0 ? last.map((e) => fromExercise(e, known)) : [blankEntry()];
+    let plan: DayPlan | null = null;
+    if (nextParts.length > 0) {
+      try {
+        const response = await fetch(`/v1/body/plan?${nextParts.map((p) => `parts=${p}`).join("&")}`, { credentials: "same-origin" });
+        if (response.ok) plan = await response.json();
+      } catch {
+        // offline: the last workout below
+      }
+    }
+    if (id !== request.current) return;
+    const usable = plan && !plan.rest && plan.exercises.length > 0 ? plan : null;
+    setPlanned(usable);
+    setEntries(usable ? fromPlan(usable, progress) : fallback);
   }
 
   function toggle(part: BodyPart) {
@@ -473,6 +496,7 @@ function WorkoutForm({
         setParts([]);
         setOther(false);
         setEntries([]);
+        setPlanned(null);
         setEdited(false);
         setNotes("");
         onSaved();
@@ -497,7 +521,7 @@ function WorkoutForm({
       workouts
         .filter((w) => w.body_parts.some((part) => parts.includes(part)))
         .flatMap((w) => w.exercises.map((e) => e.name))
-        .filter((name) => !kinds.has(name)),
+        .filter((name) => !catalogue.some((e) => e.name === name)),
     ),
   ];
   const progressByKey = new Map(progress.map((p) => [exerciseKey(p.name), p]));
@@ -543,8 +567,24 @@ function WorkoutForm({
 
       {parts.length > 0 && (
         <>
-          {!edited && last?.last_performed_on && entries.length > 0 && (
-            <p className="muted small">From your last {selected} workout ({last.last_performed_on}). Change what&apos;s different.</p>
+          {planned && planned.label === selected ? (
+            <>
+              <p className="muted small">
+                Recommended for {selected}: your last exercises at their next weights, topped up for balance. Enter the reps you do, and
+                change anything.
+              </p>
+              {planned.notes.map((note) => (
+                <p key={note} className="muted small">
+                  {note}
+                </p>
+              ))}
+            </>
+          ) : (
+            !edited &&
+            last?.last_performed_on &&
+            entries.length > 0 && (
+              <p className="muted small">From your last {selected} workout ({last.last_performed_on}). Change what&apos;s different.</p>
+            )
           )}
           {entries.map((entry, index) => {
             const p = entry.name ? progressByKey.get(exerciseKey(entry.name)) : undefined;

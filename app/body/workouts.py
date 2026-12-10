@@ -6,7 +6,7 @@ an optional xSETS for repeated sets; cardio as minutes and, optionally, km:
 
     Bench press: 60x8x3, 65x6
     Pull-up: 0x10x3
-    Treadmill (run): 20 min, 3 km
+    Treadmill: 20 min, 3 km
 
 Weight is in kilograms; 0 means bodyweight. Parsing is deterministic: no model.
 
