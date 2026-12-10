@@ -61,13 +61,23 @@ def test_returns_validated_output_and_records_cost(fake, caplog):
     sent = fake.client.calls[0]
     assert sent["model"] == "test-model"
     assert sent["contents"] == "my secret meal"
-    assert sent["config"].max_output_tokens == 1024
+    assert sent["config"].max_output_tokens == 2048
     assert sent["config"].system_instruction == "system text"
     assert sent["config"].thinking_config.thinking_level == "LOW"
-    # 1000 input tokens; 100 output + 300 thinking, billed as output
-    assert fake.ledger.recorded == [pytest.approx(1000 * 1.5e-6 + 400 * 7.5e-6)]
+    # 1000 input tokens; 100 output + 300 thinking, billed as output. A model without a listed
+    # price is counted at the highest listed price.
+    assert fake.ledger.recorded == [pytest.approx(1000 * 3e-6 + 400 * 15e-6)]
     assert "my secret meal" not in caplog.text
-    assert "cost_usd=0.00450" in caplog.text
+    assert "cost_usd=0.00900" in caplog.text
+
+
+def test_photo_task_uses_its_own_model_at_its_price(fake, monkeypatch):
+    _, photo_model = call_model("body.meal_photo_estimate", "system", "No note.", Answer, image=jpeg_with_location())
+    assert photo_model == fake.client.calls[0]["model"] == model.PHOTO_MODEL == "gemini-4-neon"
+    assert fake.ledger.recorded[-1] == pytest.approx(1000 * 3e-6 + 400 * 15e-6)
+    monkeypatch.setattr(config, "GEMINI_MODEL", "gemini-4-hydrogen")
+    assert call()[1] == "gemini-4-hydrogen"  # text tasks keep the configured model
+    assert fake.ledger.recorded[-1] == pytest.approx(1000 * 1.5e-6 + 400 * 7.5e-6)
 
 
 def test_unconfigured(monkeypatch):
@@ -100,7 +110,7 @@ def test_invalid_output_is_refused_but_still_counted(fake):
     with pytest.raises(ModelUnavailable) as raised:
         call()
     assert raised.value.reason == "invalid_output"
-    assert fake.ledger.recorded == [pytest.approx(0.0045)]
+    assert fake.ledger.recorded == [pytest.approx(0.009)]
 
 
 def test_api_error_is_counted_as_a_call(fake):
@@ -140,7 +150,8 @@ def test_image_is_cleaned_before_it_is_sent(fake):
 
 def test_image_counts_toward_the_worst_case(fake):
     # Room for a text call but not for the image allowance on top.
-    text_worst = len("systemNo note.") * model.INPUT_USD_PER_TOKEN + 1024 * model.OUTPUT_USD_PER_TOKEN
+    input_usd, output_usd = model.prices(model.PHOTO_MODEL)
+    text_worst = len("systemNo note.") * input_usd + 2048 * output_usd
     fake.ledger.daily = Usage(cost_usd=model.DAILY_USD - text_worst - 0.001)
     call_model("body.meal_photo_estimate", "system", "No note.", Answer)
     with pytest.raises(ModelUnavailable):
@@ -177,7 +188,7 @@ def test_search_text_uses_google_search_without_a_schema(fake, monkeypatch):
     assert sent.tools[0].google_search is not None
     assert sent.response_json_schema is None  # the model rarely searches when asked for structured output
     # tokens as before, plus 2 search queries at $14 per 1000
-    assert fake.ledger.recorded == [pytest.approx(1000 * 1.5e-6 + 400 * 7.5e-6 + 2 * 0.014)]
+    assert fake.ledger.recorded == [pytest.approx(1000 * 3e-6 + 400 * 15e-6 + 2 * 0.014)]
 
 
 def test_search_only_for_search_tasks(fake):

@@ -39,12 +39,17 @@ class Task:
     data_class: DataClass
     max_output_tokens: int  # includes thinking tokens
     search: bool = False  # may use Google Search; only through search_text
+    model: str | None = None  # None: config.GEMINI_MODEL
 
 
+# Reading a plate from a photo is the hardest task, so it gets the stronger model.
+PHOTO_MODEL = "gemini-4-neon"
+
+# Meal tasks allow 2,048 tokens: a plate of many items with questions ran past 1,024 and was cut off.
 TASKS = {
-    "body.meal_estimate": Task(DataClass.PERSONAL, max_output_tokens=1024),
-    "body.meal_photo_estimate": Task(DataClass.PERSONAL, max_output_tokens=1024),
-    "body.meal_recheck": Task(DataClass.PERSONAL, max_output_tokens=1024),  # a corrected meal draft as text, no photo
+    "body.meal_estimate": Task(DataClass.PERSONAL, max_output_tokens=2048),
+    "body.meal_photo_estimate": Task(DataClass.PERSONAL, max_output_tokens=2048, model=PHOTO_MODEL),
+    "body.meal_recheck": Task(DataClass.PERSONAL, max_output_tokens=2048),  # a corrected meal draft as text, no photo
     "growth.next_steps": Task(DataClass.PERSONAL, max_output_tokens=1024),
     "skin.summary": Task(DataClass.PERSONAL, max_output_tokens=1024),
     "skin.routine_check": Task(DataClass.PERSONAL, max_output_tokens=1024),
@@ -57,16 +62,24 @@ TASKS = {
 # Approved processors: SELFMAX sends no Class C data to Gemini.
 GEMINI_DATA_CLASSES = {DataClass.LOW, DataClass.PERSONAL}
 
-# gemini-4-hydrogen prices; thinking tokens are billed as output.
-INPUT_USD_PER_TOKEN = 1.50 / 1_000_000
-OUTPUT_USD_PER_TOKEN = 7.50 / 1_000_000
+# USD per input and output token; thinking tokens are billed as output. A model not listed is
+# counted at the highest price listed, so the limits stay safe.
+PRICES = {
+    "gemini-4-hydrogen": (1.50 / 1_000_000, 7.50 / 1_000_000),
+    "gemini-4-neon": (3.00 / 1_000_000, 15.00 / 1_000_000),
+}
+
+
+def prices(model_name: str) -> tuple[float, float]:
+    return PRICES.get(model_name, max(PRICES.values()))
+
 
 IMAGE_WORST_TOKENS = 3000  # an image counted generously for the worst-case check
 SEARCH_USD_PER_QUERY = 14 / 1000  # Google Search grounding, counted at the paid rate (ignoring any free allowance)
 SEARCH_WORST_QUERIES = 3
 
-DAILY_CALLS, DAILY_USD = 40, 0.10
-MONTHLY_CALLS, MONTHLY_USD = 600, 2.00
+DAILY_CALLS, DAILY_USD = 40, 0.20
+MONTHLY_CALLS, MONTHLY_USD = 600, 3.00
 
 USAGE = "platform_model_usage"
 
@@ -106,7 +119,7 @@ def get_client() -> genai.Client | None:
     if _client is None and config.GEMINI_API_KEY:
         _client = genai.Client(
             api_key=config.GEMINI_API_KEY,
-            http_options=types.HttpOptions(timeout=30_000, retry_options=types.HttpRetryOptions(attempts=2)),
+            http_options=types.HttpOptions(timeout=60_000, retry_options=types.HttpRetryOptions(attempts=2)),
         )
     return _client
 
@@ -147,6 +160,8 @@ def _call(
     client = get_client()
     if client is None:
         raise ModelUnavailable("not_configured")
+    model_name = task.model or config.GEMINI_MODEL
+    input_usd, output_usd = prices(model_name)
 
     now = datetime.now(UTC)
     day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
@@ -154,7 +169,7 @@ def _call(
     daily, monthly = ledger.totals(day, month)
     # Worst case: a token per character of input, and every output token used.
     worst_input = len(system + prompt) + (IMAGE_WORST_TOKENS if image is not None else 0)
-    worst_usd = worst_input * INPUT_USD_PER_TOKEN + task.max_output_tokens * OUTPUT_USD_PER_TOKEN
+    worst_usd = worst_input * input_usd + task.max_output_tokens * output_usd
     if search:
         worst_usd += SEARCH_WORST_QUERIES * SEARCH_USD_PER_QUERY
     if (
@@ -169,7 +184,7 @@ def _call(
     cost_usd = 0.0
     try:
         response = client.models.generate_content(
-            model=config.GEMINI_MODEL,
+            model=model_name,
             contents=[types.Part.from_bytes(data=image, mime_type="image/jpeg"), prompt] if image is not None else prompt,
             config=types.GenerateContentConfig(
                 system_instruction=system,
@@ -184,13 +199,13 @@ def _call(
         output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
         grounding = response.candidates[0].grounding_metadata if search and response.candidates else None
         queries = len(grounding.web_search_queries or []) if grounding else 0
-        cost_usd = input_tokens * INPUT_USD_PER_TOKEN + output_tokens * OUTPUT_USD_PER_TOKEN + queries * SEARCH_USD_PER_QUERY
+        cost_usd = input_tokens * input_usd + output_tokens * output_usd + queries * SEARCH_USD_PER_QUERY
         logger.info(
             "model task=%s model=%s input_tokens=%d output_tokens=%d search_queries=%d cost_usd=%.5f",
-            task_name, config.GEMINI_MODEL, input_tokens, output_tokens, queries, cost_usd,
+            task_name, model_name, input_tokens, output_tokens, queries, cost_usd,
         )
         sources = [c.web.title for c in (grounding.grounding_chunks or []) if c.web and c.web.title] if grounding else []
-        return response.text or "", config.GEMINI_MODEL, list(dict.fromkeys(sources))
+        return response.text or "", model_name, list(dict.fromkeys(sources))
     except Exception as error:
         logger.warning("model task=%s failed: %s", task_name, type(error).__name__)
         raise ModelUnavailable("failed")

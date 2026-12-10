@@ -82,5 +82,5 @@ CI runs ruff, import-linter, and pytest, and builds the dashboard. Every change 
 | `CFO_BASE_URL` | Personal CFO base URL |
 | `CFO_AUDIENCE` | ID-token audience; must equal the CFO's `SELFMAX_AUDIENCE` |
 | `GEMINI_API_KEY` | Paid-tier Gemini key, used only through `call_model()`: meal estimates and rechecks, product lookups, skin summaries, routine checks, and growth suggestions. Without it, these are unavailable and entries are made by hand. |
-| `GEMINI_MODEL` | Optional; defaults to `gemini-4-hydrogen` |
+| `GEMINI_MODEL` | Optional; defaults to `gemini-4-hydrogen`. Meal photos always use `gemini-4-neon` (set in `app/platform/model.py`). |
 | `GOOGLE_CLOUD_PROJECT` | Firestore project, for local runs (Cloud Run sets it) |

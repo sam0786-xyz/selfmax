@@ -562,6 +562,7 @@ Agents should request capabilities, not hard-code themselves to one provider or 
 The code stays provider-independent, but the initial deployment uses one provider:
 
 - **Initial:** `gemini-4-hydrogen` on the paid Gemini API tier, the same model the CFO uses. `gemini-2.5-flash` was shut down on 2026-12-01.
+- **Meal photos (from 2026-12-10):** `gemini-4-neon`, the stronger model, because reading a plate from a photo is the hardest task. On a test plate it judged portions a little more finely, for about 2.4 times the cost ($0.023 against $0.0097) and 17 seconds against 10. Every other task stays on `gemini-4-hydrogen`.
 - **Later, only if justified:** Apple on-device Foundation Models, local open-weight models, or other hosted providers.
 
 Model availability, names, pricing, and provider retention policies change. Verify current documentation before selecting or changing a model.
@@ -582,17 +583,17 @@ Turn it into a separate component only if several providers or services actually
 
 #### SELFMAX model calls
 
-Every task is registered in `app/platform/model.py` with its data class and output-token cap. `gemini-4-hydrogen` is used with low thinking.
+Every task is registered in `app/platform/model.py` with its data class, output-token cap, and model when it is not the default (`gemini-4-hydrogen`; `gemini-4-neon` for meal photos). Low thinking is used throughout. Cost is counted at each model's own price, and a model without a listed price is counted at the highest one.
 
 | Task | Data class | What Gemini receives | Output tokens (incl. thinking) |
 |---|---|---|---|
-| `body.meal_estimate` | B | The meal description the user typed or dictated, nothing else | 1,024 |
-| `body.meal_recheck` | B | Only when the user taps Recheck on a draft they corrected: the meal's name, each item's name, portion and current values (marked if the user changed it), and the user's answers to the model's questions. Never the photo | 1,024 |
+| `body.meal_estimate` | B | The meal description the user typed or dictated, nothing else | 2,048 |
+| `body.meal_recheck` | B | Only when the user taps Recheck on a draft they corrected: the meal's name, each item's name, portion and current values (marked if the user changed it), and the user's answers to the model's questions. Never the photo | 2,048 |
 | `growth.next_steps` | B | One goal's title and kind, and the titles of its done and open milestones, only when the user taps "Suggest next steps". Due dates, other goals, and weekly plans are not sent | 1,024 |
 | `skin.summary` | B | Only when the user taps "Summarise": the last 28 skin check-ins (date, overall rating, concern levels, note, whether it was a reaction and the suspected product names), the current routines' product names, key ingredients and weekdays, and the computed comparisons. No photos (only whether some were taken is stored, and it is not sent), brands, or record IDs | 1,024 |
 | `skin.routine_check` | B | Only when the user taps "Check with Gemini": the current routines' product names, key ingredients and weekdays, and the conflicts the fixed rules already found. No brands, record IDs, check-ins, or photos. Findings naming a product not in the routines are dropped | 1,024 |
 | `skin.ingredient_explain` | A | Only when the user taps "Explain" for a key ingredient the built-in guide does not cover: that one ingredient's name without its strength, which says nothing about the user. The explanation is saved in `skin_ingredients`, so each ingredient is sent once | 1,024 |
-| `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged | 1,024 |
+| `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged. Runs on `gemini-4-neon` | 2,048 |
 | `skin.product_lookup` | A | Only when the user taps "Find ingredients": the product name and optional brand they typed. The only task allowed Google Search (grounding); it returns plain-text notes and the sites it used | 2,048 |
 | `skin.product_notes` | A | The notes `skin.product_lookup` just returned, with the name and brand, to turn them into a draft of name, brand, and key ingredients. A separate call because the model skips searching when asked for structured output | 1,024 |
 | `skin.product_photo` | B | Only when the user picks "From a photo": one photo of a product's packaging, re-encoded like meal photos, to read its name, brand, and key ingredients. Not stored or logged | 1,024 |
@@ -601,12 +602,12 @@ Limits are counted per UTC day and month in the `platform_model_usage` Firestore
 
 | Limit | Calls | Cost |
 |---|---|---|
-| Daily | 40 | $0.10 |
-| Monthly | 600 | $2.00 (about ₹170) |
+| Daily | 40 | $0.20 |
+| Monthly | 600 | $3.00 (about ₹255) |
 
-Measured on 2026-12-02: a meal estimate is about 690 input and 375–500 output tokens, about $0.004–0.005, so 4 meals a day costs about ₹45 a month. A photo estimate is about 1,850 input and 520–610 output tokens, about $0.007, and takes about 7–8 seconds. A next-step suggestion is about 440 input and 350 output tokens, about $0.003. Every image passes through `app/platform/images.py` inside `call_model()`, so no caller can send one with metadata. The worst-case check counts an image as 3,000 input tokens. A refused or failed estimate falls back to entering the meal by hand.
+Measured on 2026-12-02: a meal estimate is about 690 input and 375–500 output tokens, about $0.004–0.005, so 4 meals a day costs about ₹45 a month. A photo estimate on `gemini-4-hydrogen` was about 1,850 input and 520–610 output tokens, about $0.007. Since the model can ask questions, a busy plate needs 900–1,200 output tokens, and two photo estimates failed on 2026-12-09 and 2026-12-10 when they hit the old 1,024 cap; meal tasks now allow 2,048. Measured on 2026-12-10 with `gemini-4-neon`: about 1,960 input and 1,170 output tokens, about $0.023, in about 17 seconds, so 3 photo meals a day cost about ₹175 a month. The client waits up to 60 seconds for a reply. A next-step suggestion is about 440 input and 350 output tokens, about $0.003. Every image passes through `app/platform/images.py` inside `call_model()`, so no caller can send one with metadata. The worst-case check counts an image as 3,000 input tokens. A refused or failed estimate falls back to entering the meal by hand.
 
-Google Search grounding is counted at $14 per 1,000 search queries (any free allowance is ignored), and the worst case reserves 3 queries, so a product lookup reserves about $0.06 and the daily cost limit allows about two or three lookups a day. Lookups and photo reads only fill in a draft the user checks; if one is refused or fails, the ingredients are entered by hand.
+Google Search grounding is counted at $14 per 1,000 search queries (any free allowance is ignored), and the worst case reserves 3 queries, so a product lookup reserves about $0.06 and the daily cost limit allows a few lookups a day. Lookups and photo reads only fill in a draft the user checks; if one is refused or fails, the ingredients are entered by hand.
 
 ### Model selection principles
 
@@ -802,7 +803,7 @@ Start with straightforward HTTP APIs and a modular platform. Add background queu
 - **Cloud Run:** minimum instances 0, so the service scales to zero when idle; maximum instances 1–2, so heavy traffic or a bug cannot run up a large bill. A short cold start on the first request is acceptable.
 - **Firestore:** personal-scale usage is expected to stay within the free daily quota.
 - **Cloud Scheduler:** weekly summaries and other recurring jobs.
-- **Gemini API, paid tier:** expected to be the main cost. `gemini-4-hydrogen` is $1.50 per million input tokens and $7.50 per million output tokens, and thinking tokens are billed as output, so calls set the lowest thinking level that does the job (`low` for extraction and classification).
+- **Gemini API, paid tier:** expected to be the main cost. `gemini-4-hydrogen` is $1.50 per million input tokens and $7.50 per million output tokens (`gemini-4-neon`, for meal photos, is $3 and $15), and thinking tokens are billed as output, so calls set the lowest thinking level that does the job (`low` for extraction and classification).
 - **Phone access:** Shortcuts call the HTTPS endpoint with a private access token, as the CFO already does. No VPN, VM, or always-on machine.
 - **Photographs:** stay on the user's devices, so there is no storage cost.
 
