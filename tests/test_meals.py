@@ -251,9 +251,13 @@ class TestTargets:
         client.app.dependency_overrides.clear()
 
     def test_unset_then_set(self, client, targets):
-        assert client.get("/v1/body/targets", headers=AUTH).json() == {"calories_kcal": None, "protein_g": None}
-        assert client.put("/v1/body/targets", headers=AUTH, json={"calories_kcal": 2200, "protein_g": 140}).status_code == 200
-        assert client.get("/v1/body/targets", headers=AUTH).json() == {"calories_kcal": 2200, "protein_g": 140}
+        unset = {"calories_kcal": None, "protein_g": None, "carbs_g": None, "fat_g": None}
+        assert client.get("/v1/body/targets", headers=AUTH).json() == unset
+        sent = {"calories_kcal": 2200, "protein_g": 140, "carbs_g": 215, "fat_g": 60}
+        assert client.put("/v1/body/targets", headers=AUTH, json=sent).status_code == 200
+        assert client.get("/v1/body/targets", headers=AUTH).json() == sent
 
     def test_out_of_range(self, client, targets):
         assert client.put("/v1/body/targets", headers=AUTH, json={"protein_g": 5000}).status_code == 422
+        assert client.put("/v1/body/targets", headers=AUTH, json={"carbs_g": 5}).status_code == 422
+        assert client.put("/v1/body/targets", headers=AUTH, json={"fat_g": 900}).status_code == 422

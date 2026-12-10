@@ -17,7 +17,7 @@ IDLE_DAYS = 7  # a split, or training altogether, untouched this long is flagged
 STALL_SESSIONS = 3  # top set unchanged for this many sessions in a row
 STALL_RECENT_DAYS = 14  # only for exercises done recently
 NUTRITION_DAYS = 3  # consecutive logged days off target
-CALORIE_MARGIN = 1.10  # more than 10% over the calorie target counts as over
+LIMIT_MARGIN = 1.10  # more than 10% over a calorie, carbs or fat limit counts as over
 WORKOUT_WINDOW = 200
 MEAL_WINDOW = 120
 
@@ -180,10 +180,15 @@ def _nutrition(meals: list[Meal], targets: Targets, today: date, now: datetime) 
     if protein:
         run = _run_before(today, totals, lambda t: t.protein_g < protein)
         checks.append(("protein_low", run, f"Protein under {protein:g} g for {len(run)} days", "protein", "g", lambda t: t.protein_g))
-    if calories:
-        run = _run_before(today, totals, lambda t: t.calories_kcal > calories * CALORIE_MARGIN)
-        title = f"Calories over {calories:g} kcal for {len(run)} days"
-        checks.append(("calories_high", run, title, "calories", "kcal", lambda t: t.calories_kcal))
+    limits = [
+        ("calories_high", "Calories", "calories", "kcal", calories, lambda t: t.calories_kcal),
+        ("carbs_high", "Carbs", "carbs", "g", targets.carbs_g, lambda t: t.carbs_g),
+        ("fat_high", "Fat", "fat", "g", targets.fat_g, lambda t: t.fat_g),
+    ]
+    for name, label, what, unit, limit, value in limits:
+        if limit:
+            run = _run_before(today, totals, lambda t, limit=limit, value=value: value(t) > limit * LIMIT_MARGIN)
+            checks.append((name, run, f"{label} over {limit:g} {unit} for {len(run)} days", what, unit, value))
 
     recommendations = []
     for name, run, title, what, unit, value in checks:

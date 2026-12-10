@@ -296,16 +296,6 @@ p {
   grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
 }
 
-.stats.four {
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-}
-
-.stats.four .value {
-  font-size: 17px;
-  line-height: 24px;
-}
-
 .stack {
   display: flex;
   flex-direction: column;

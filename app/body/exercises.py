@@ -66,7 +66,7 @@ _CATALOGUE = {
 }
 
 _CARDIO = [
-    "Treadmill (walk)", "Treadmill (run)", "Incline treadmill walk", "Elliptical (cross trainer)", "Stationary bike",
+    "Treadmill", "Elliptical (cross trainer)", "Stationary bike",  # one treadmill entry: walk, run or incline is just speed and incline
     "Recumbent bike", "Spin bike", "Air bike", "Rowing machine", "Stair climber", "Skipping rope", "Outdoor run",
     "Outdoor walk", "Cycling (outdoor)", "Swimming",
 ]

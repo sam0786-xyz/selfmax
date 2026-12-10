@@ -15,6 +15,7 @@ from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, 
 from app.body.store import DatedStore, TargetsStore, get_checkin_store, get_meal_store, get_store, get_targets_store
 from app.body.workouts import (
     SCHEMA_VERSION,
+    BodyPart,
     ExerciseProgress,
     Split,
     Workout,
@@ -82,9 +83,13 @@ def list_splits(store: DatedStore[Workout] = Depends(get_store)) -> dict[str, Sp
 
 
 @router.get("/plan")
-def todays_plan(store: DatedStore[Workout] = Depends(get_store)) -> plan.DayPlan:
-    """Today's split from the weekly routine, with exercises and weights from your own workouts."""
-    return plan.plan_for(_today(), store.recent(PROGRESS_WINDOW))
+def todays_plan(
+    parts: list[BodyPart] | None = Query(default=None, max_length=len(BodyPart)),
+    store: DatedStore[Workout] = Depends(get_store),
+) -> plan.DayPlan:
+    """Today's plan, with exercises and weights from your own workouts: for the parts given, or for
+    the suggested split (the weekly routine, shifted after a missed day)."""
+    return plan.plan_for(_today(), store.recent(PROGRESS_WINDOW), parts)
 
 
 def _today():

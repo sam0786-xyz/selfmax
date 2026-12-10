@@ -1,7 +1,9 @@
 """Today's workout plan, from fixed rules over the user's own workouts. No model is involved.
 
 The week follows the user's routine: Back + Biceps on Monday and Thursday, Chest + Triceps
-on Tuesday and Friday, Shoulders + Legs on Wednesday and Saturday, and rest on Sunday.
+on Tuesday and Friday, Shoulders + Legs on Wednesday and Saturday, and rest on Sunday. The
+three splits are a rotation, so after a missed day the plan suggests the split after the last
+one logged, not the weekday's usual one. Any group can also be planned on request.
 
 For the day's split the plan starts from the last session of that split, so the exercises
 carry on and can progress; each gets next session's weight from the double-progression
@@ -14,7 +16,16 @@ for variety. A part trained in the last RECOVERY_DAYS days is noted, so it can r
 from datetime import date
 
 from app.body.exercises import CATALOGUE
-from app.body.workouts import BodyPart, ExerciseProgress, Suggestion, Workout, exercise_key, split_label, summarize_progress
+from app.body.workouts import (
+    BodyPart,
+    ExerciseProgress,
+    Suggestion,
+    Workout,
+    canonical_parts,
+    exercise_key,
+    split_label,
+    summarize_progress,
+)
 from app.platform.schemas import StrictModel
 
 _P = BodyPart
@@ -26,6 +37,7 @@ WEEK: dict[int, list[BodyPart]] = {  # 0 is Monday; Sunday (6) is rest
     4: [_P.CHEST, _P.TRICEPS],
     5: [_P.SHOULDERS, _P.LEGS],
 }
+ROTATION = [WEEK[0], WEEK[1], WEEK[2]]
 TARGET_EXERCISES = {_P.CHEST: 3, _P.BACK: 3, _P.SHOULDERS: 3, _P.LEGS: 3, _P.BICEPS: 2, _P.TRICEPS: 2}
 # Compound lifts first, then isolation work; every name is in the exercise list.
 STAPLES = {
@@ -83,8 +95,33 @@ def _load(p: ExerciseProgress | None) -> tuple[float | None, str]:
     return None, f"{last} Bodyweight: aim for more reps than last time."
 
 
-def plan_for(day: date, workouts: list[Workout]) -> DayPlan:
-    parts = WEEK.get(day.weekday(), [])
+def suggest(day: date, workouts: list[Workout]) -> tuple[list[BodyPart], str | None]:
+    """The day's split, and a note when it is not the weekday's usual one. Sunday is rest. A split
+    already logged today stays; otherwise the split after the last one logged comes next."""
+    usual = WEEK.get(day.weekday(), [])
+    if not usual:
+        return [], None
+    labels = [split_label(parts) for parts in ROTATION]
+    logged = sorted((w for w in workouts if w.performed_on <= day and split_label(w.body_parts) in labels),
+                    key=lambda w: (w.performed_on, w.created_at))
+    if not logged:
+        return usual, None
+    last = logged[-1]
+    index = labels.index(split_label(last.body_parts))
+    parts = ROTATION[index] if last.performed_on == day else ROTATION[(index + 1) % len(ROTATION)]
+    if parts == usual or last.performed_on == day:
+        return parts, None
+    return parts, (f"Usually {split_label(usual)} on {day:%A}, but your last session was {labels[index]} "
+                   f"on {last.performed_on:%a %d %b}, so {split_label(parts)} is next.")
+
+
+def plan_for(day: date, workouts: list[Workout], parts: list[BodyPart] | None = None) -> DayPlan:
+    """The plan for the given parts, or, without them, for the suggested split."""
+    notes: list[str] = []
+    if parts is None:
+        parts, why = suggest(day, workouts)
+        notes += [why] if why else []
+    parts = [p for p in canonical_parts(parts) if p != _P.CARDIO]
     label = split_label(parts) if parts else "Rest day"
     done = any(w.performed_on == day and set(w.body_parts) & set(parts) for w in workouts)
     if not parts:
@@ -95,7 +132,6 @@ def plan_for(day: date, workouts: list[Workout]) -> DayPlan:
     progress = {exercise_key(p.name): p for p in summarize_progress(before)}
     last = next((w for w in before if split_label(w.body_parts) == label), None)
 
-    notes = []
     for part in parts:
         recent = next((w for w in before if part in w.body_parts and (day - w.performed_on).days <= RECOVERY_DAYS), None)
         if recent:
@@ -120,9 +156,9 @@ def plan_for(day: date, workouts: list[Workout]) -> DayPlan:
             if _PART_OF.get(exercise_key(exercise.name)) == part and exercise_key(exercise.name) not in names:
                 add(exercise.name, part, min(max(len(exercise.sets), 2), 5))
         # Top up from the staples, those done longest ago (or never) first.
-        spare = [s for s in STAPLES[part] if exercise_key(s) not in names]
+        spare = [s for s in STAPLES.get(part, []) if exercise_key(s) not in names]
         spare.sort(key=lambda s: progress[exercise_key(s)].last_performed_on if exercise_key(s) in progress else date.min)
-        while sum(1 for e in planned if e.body_part == part) < TARGET_EXERCISES[part] and spare:
+        while sum(1 for e in planned if e.body_part == part) < TARGET_EXERCISES.get(part, 0) and spare:
             add(spare.pop(0), part, DEFAULT_SETS, "Added for balance. ")
     for exercise in carried:  # names not in the list, kept from last time
         if exercise_key(exercise.name) not in _PART_OF and exercise_key(exercise.name) not in names:

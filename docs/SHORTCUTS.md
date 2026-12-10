@@ -7,7 +7,7 @@ Open the SELFMAX URL in Safari, tap **Share → Add to Home Screen**, then open 
 To log a workout:
 
 1. Tap what you trained. Your splits (Chest + Triceps, Back + Biceps, Shoulders + Legs, plus any other combination you have logged) are one tap each. **Other** lets you pick body parts freely, for a day like Back + Biceps + Core.
-2. The log fills in with your last workout of that split. Change only what changed and tap **Log workout**.
+2. The log fills in with the plan for that group: your last exercises at their next weights, topped up for balance, with the reps left for you to enter. Change anything and tap **Log workout**. The **Today's plan** card above suggests the day's group (shifted along after a missed day); **Start this workout** fills the log in from it.
 
 The log format is one exercise per line:
 

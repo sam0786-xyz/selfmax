@@ -19,9 +19,9 @@ def workout(days_ago, parts, log, n=0):
     )
 
 
-def meal(days_ago, kcal, protein, n=0):
+def meal(days_ago, kcal, protein, n=0, carbs=50, fat=10):
     day = TODAY - timedelta(days=days_ago)
-    item = MealItem(name="Food", portion="1 plate", calories_kcal=kcal, protein_g=protein, carbs_g=50, fat_g=10)
+    item = MealItem(name="Food", portion="1 plate", calories_kcal=kcal, protein_g=protein, carbs_g=carbs, fat_g=fat)
     return Meal(
         id=f"m{days_ago}-{n}", domain="body", owner="me", schema_version=1, provenance="user_entered",
         created_at=NOW, eaten_on=day, description="food", items=[item],
@@ -112,6 +112,15 @@ class TestNutrition:
         assert titles(propose([], meals, self.TARGETS, TODAY, NOW)) == ["Calories over 2200 kcal for 3 days"]
         near = [meal(d, 2400, 150) for d in (1, 2, 3)]  # within 10%
         assert propose([], near, self.TARGETS, TODAY, NOW) == []
+
+    def test_carbs_and_fat_over_their_limits(self):
+        limits = Targets(carbs_g=215, fat_g=60)
+        meals = [meal(d, 1800, 150, carbs=260, fat=70) for d in (1, 2, 3)]
+        assert titles(propose([], meals, limits, TODAY, NOW)) == ["Carbs over 215 g for 3 days", "Fat over 60 g for 3 days"]
+        (carbs, _) = propose([], meals, limits, TODAY, NOW)
+        assert "17 Dec: 260 g, 18 Dec: 260 g, 19 Dec: 260 g" in carbs.summary
+        near = [meal(d, 1800, 150, carbs=230, fat=65) for d in (1, 2, 3)]  # within 10%
+        assert propose([], near, limits, TODAY, NOW) == []
 
     def test_no_targets_no_checks(self):
         assert propose([], [meal(d, 5000, 0) for d in (1, 2, 3)], NO_TARGETS, TODAY, NOW) == []

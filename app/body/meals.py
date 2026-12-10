@@ -130,10 +130,13 @@ class Meal(Record):
 
 
 class Targets(StrictModel):
-    """Daily nutrition targets, set by the user. Unset targets are not checked."""
+    """Daily nutrition targets, set by the user. Unset targets are not checked. Protein is a
+    minimum to reach; calories, carbs and fat are limits to stay under."""
 
     calories_kcal: float | None = Field(default=None, ge=500, le=10000)
     protein_g: float | None = Field(default=None, ge=10, le=500)
+    carbs_g: float | None = Field(default=None, ge=20, le=1000)
+    fat_g: float | None = Field(default=None, ge=10, le=500)
 
 
 class DayTotals(StrictModel):
