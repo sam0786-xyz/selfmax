@@ -8,7 +8,8 @@ import { CalendarGrid, LineChart } from "./charts";
 const BODY_PARTS = ["chest", "back", "shoulders", "biceps", "triceps", "legs", "core", "cardio"] as const;
 type BodyPart = (typeof BODY_PARTS)[number];
 type WorkoutSet = { weight_kg: number; reps: number };
-type Exercise = { name: string; sets: WorkoutSet[]; minutes: number | null; distance_km: number | null };
+type Segment = { minutes: number; speed_kmh: number | null; incline_pct: number | null };
+type Exercise = { name: string; sets: WorkoutSet[]; minutes: number | null; distance_km: number | null; segments: Segment[] };
 type Workout = {
   id: string;
   performed_on: string;
@@ -19,7 +20,8 @@ type Workout = {
 type Split = { body_parts: BodyPart[]; last_performed_on: string | null; log: string; exercises: Exercise[] };
 type CatalogueEntry = { name: string; body_part: BodyPart; kind: "strength" | "cardio" };
 // Mirror PlannedExercise and DayPlan in app/body/plan.py.
-type PlannedExercise = { name: string; body_part: BodyPart | null; sets: number; weight_kg: number | null; reps: string; note: string };
+type PlannedSet = { kind: "build-up" | "top" | "back-off"; weight_kg: number | null; reps: string };
+type PlannedExercise = { name: string; body_part: BodyPart | null; assisted: boolean; weight_kg: number | null; sets: PlannedSet[]; note: string };
 type DayPlan = { date: string; rest: boolean; body_parts: BodyPart[]; label: string; done: boolean; notes: string[]; exercises: PlannedExercise[] };
 type ExerciseProgress = {
   name: string;
@@ -30,6 +32,7 @@ type ExerciseProgress = {
   previous_top_weight_kg: number | null;
   best_top_weight_kg: number;
   last_top_reps: number[];
+  assisted: boolean; // the weight is assistance: less is harder
   suggestion: "increase" | "keep" | "decrease" | null;
   suggested_weight_kg: number | null;
   history: { performed_on: string; weight_kg: number; reps: number }[]; // oldest first
@@ -68,7 +71,15 @@ function splitLabel(parts: BodyPart[]): string {
 }
 
 // Same format as the text log: repeated sets written once with x count; cardio as minutes and km.
+// Mirrors format_segment in app/body/workouts.py.
+const formatSegment = (s: Segment) =>
+  `${s.minutes} min @${s.speed_kmh !== null ? ` ${s.speed_kmh} km/h` : ""}${s.incline_pct !== null ? ` ${s.incline_pct}%` : ""}`;
+
 function formatSets(exercise: Exercise): string {
+  if (exercise.segments?.length) {
+    const distance = exercise.distance_km !== null ? `, ${exercise.distance_km} km` : "";
+    return `${exercise.segments.map(formatSegment).join(", ")} (${exercise.minutes} min${distance})`;
+  }
   if (exercise.minutes !== null) return `${exercise.minutes} min${exercise.distance_km !== null ? `, ${exercise.distance_km} km` : ""}`;
   const sets = exercise.sets;
   const groups: { set: WorkoutSet; count: number }[] = [];
@@ -86,12 +97,17 @@ const exerciseKey = (name: string) => name.toLowerCase().split(/\s+/).filter(Boo
 // Mirrors TARGET_REPS in app/body/workouts.py.
 const TARGET_REPS = 12;
 
+// On an assisted machine the weight is help, so the words say so and progress means less of it.
+const kgText = (kg: number, assisted: boolean) => `${kg} kg${assisted ? " assistance" : ""}`;
+
 function loadHint(p: ExerciseProgress): string {
-  const last = `Last: ${p.last_top_weight_kg} kg × ${p.last_top_reps.join(", ")}`;
-  if (p.suggestion === "increase") return `${last}. Every set reached ${TARGET_REPS}: go up to ${p.suggested_weight_kg} kg.`;
-  if (p.suggestion === "decrease") return `${last}. Too heavy for now: drop to ${p.suggested_weight_kg} kg and build back up.`;
-  if (p.suggestion === "keep") return `${last}. Stay at ${p.suggested_weight_kg} kg until every set reaches ${TARGET_REPS}.`;
-  return `${last}. Bodyweight: aim for more reps.`;
+  const a = p.assisted;
+  const last = `Last: ${kgText(p.last_top_weight_kg, a)} × ${p.last_top_reps.join(", ")}`;
+  const next = p.suggested_weight_kg === null ? "" : kgText(p.suggested_weight_kg, a);
+  if (p.suggestion === "increase") return `${last}. It reached ${TARGET_REPS}: ${a ? "drop" : "go up"} to ${next}.`;
+  if (p.suggestion === "decrease") return `${last}. ${a ? "Too hard" : "Too heavy"} for now: use ${next} and build back up.`;
+  if (p.suggestion === "keep") return `${last}. Stay at ${next} until the top set reaches ${TARGET_REPS}.`;
+  return `${last}. ${a ? "No assistance left" : "Bodyweight"}: aim for more reps.`;
 }
 
 function today(): string {
@@ -198,13 +214,16 @@ function PlanCard({ plan, start }: { plan: DayPlan; start: (plan: DayPlan) => vo
         <ul className="plan">
           {plan.exercises.map((e) => (
             <li key={e.name}>
-              <div className="workout-head">
-                <strong className="small">{e.name}</strong>
-                <span className="small tabular">
-                  {e.sets} × {e.reps}
-                  {e.weight_kg !== null && e.weight_kg > 0 ? ` @ ${e.weight_kg} kg` : ""}
-                </span>
-              </div>
+              <strong className="small">{e.name}</strong>
+              <ol className="planned-sets small tabular">
+                {e.sets.map((set, i) => (
+                  <li key={i} className={set.kind === "top" ? "top" : undefined}>
+                    <span className="muted">{set.kind === "build-up" ? `Set ${i + 1}` : set.kind === "top" ? "Top" : "Back-off"}</span>{" "}
+                    {set.weight_kg === null ? "" : set.weight_kg === 0 ? (e.assisted ? "no assistance × " : "bodyweight × ") : `${kgText(set.weight_kg, e.assisted)} × `}
+                    {set.reps}
+                  </li>
+                ))}
+              </ol>
               <span className="muted small">{e.note}</span>
             </li>
           ))}
@@ -216,7 +235,10 @@ function PlanCard({ plan, start }: { plan: DayPlan; start: (plan: DayPlan) => vo
         </button>
       )}
       {!plan.rest && (
-        <p className="muted small">Rest about 2 minutes between sets of big lifts, 1 minute for arms. Weights follow your own last sessions.</p>
+        <p className="muted small">
+          Build-up sets: stop 2–3 reps short of failure. Top set: 0–1 short, with clean form. Back-off: as many clean reps as you can. Rest
+          2–3 minutes after big lifts, 1–2 for arms and raises. Weights follow your own last sessions.
+        </p>
       )}
     </section>
   );
@@ -231,6 +253,8 @@ function trend(p: ExerciseProgress): string {
   const last = p.history[p.history.length - 1];
   const since = `since ${shortDay(first.performed_on)}`;
   const kg = Math.round((last.weight_kg - first.weight_kg) * 10) / 10;
+  if (p.assisted && kg < 0) return `${-kg} kg less assistance ${since}`;
+  if (p.assisted && kg > 0) return `${kg} kg more assistance ${since}`;
   if (kg > 0) return `Up ${kg} kg ${since}`;
   if (kg < 0) return `Down ${-kg} kg ${since}`;
   if (last.reps > first.reps) return `Same weight, ${last.reps - first.reps} more reps ${since}`;
@@ -253,12 +277,12 @@ function StrengthCard({ progress }: { progress: ExerciseProgress[] }) {
             ))}
           </select>
           <LineChart
-            label={`${chosen.name}: top weight per session`}
+            label={`${chosen.name}: ${chosen.assisted ? "assistance on the best set (lower is stronger)" : "top weight"} per session`}
             summary={trend(chosen)}
-            points={chosen.history.map((h) => ({ value: h.weight_kg, readout: `${longDay(h.performed_on)} · ${h.weight_kg} kg × ${h.reps}` }))}
+            points={chosen.history.map((h) => ({ value: h.weight_kg, readout: `${longDay(h.performed_on)} · ${kgText(h.weight_kg, chosen.assisted)} × ${h.reps}` }))}
             start={shortDay(chosen.history[0].performed_on)}
             end={shortDay(chosen.history[chosen.history.length - 1].performed_on)}
-            table={{ head: ["Session", "Top set"], rows: chosen.history.map((h) => [longDay(h.performed_on), `${h.weight_kg} kg × ${h.reps}`]) }}
+            table={{ head: ["Session", "Top set"], rows: chosen.history.map((h) => [longDay(h.performed_on), `${kgText(h.weight_kg, chosen.assisted)} × ${h.reps}`]) }}
           />
           <p className="small muted">{loadHint(chosen)}</p>
         </>
@@ -272,7 +296,7 @@ function StrengthCard({ progress }: { progress: ExerciseProgress[] }) {
             <li key={p.name}>
               <span>{p.name}</span>
               <span>
-                {p.last_top_weight_kg} kg
+                {kgText(p.last_top_weight_kg, p.assisted)}
                 {p.previous_top_weight_kg !== null && p.last_top_weight_kg !== p.previous_top_weight_kg && (
                   <span className="muted"> (was {p.previous_top_weight_kg})</span>
                 )}
@@ -326,20 +350,30 @@ function TrainingCalendar({ workouts }: { workouts: Workout[] }) {
 }
 
 // One exercise in the form; numbers stay as typed until saved.
-type Entry = { name: string; custom: boolean; sets: { kg: string; reps: string }[]; minutes: string; km: string };
+type SegmentEntry = { minutes: string; speed: string; incline: string };
+type Entry = { name: string; custom: boolean; sets: { kg: string; reps: string }[]; minutes: string; km: string; segments: SegmentEntry[] };
 const OTHER = "__other";
 const KG_STEP = 2.5; // matches STEP_KG in app/body/workouts.py
 const blankSets = (count: number) => Array.from({ length: count }, () => ({ kg: "", reps: "" }));
-const blankEntry = (): Entry => ({ name: "", custom: false, sets: blankSets(3), minutes: "", km: "" });
+const blankEntry = (): Entry => ({ name: "", custom: false, sets: blankSets(3), minutes: "", km: "", segments: [] });
+const blankSegment = (): SegmentEntry => ({ minutes: "", speed: "", incline: "" });
+// A treadmill session is logged in segments, as you change the speed and incline.
+const segmented = (name: string) => name.toLowerCase().includes("treadmill");
+const toSegmentEntry = (s: Segment): SegmentEntry => ({
+  minutes: String(s.minutes),
+  speed: s.speed_kmh === null ? "" : String(s.speed_kmh),
+  incline: s.incline_pct === null ? "" : String(s.incline_pct),
+});
 
 // A planned exercise with its planned sets, the weight filled in and the reps left to enter.
 function fromPlan(plan: DayPlan, progress: ExerciseProgress[]): Entry[] {
   return plan.exercises.map((e) => ({
     name: e.name,
     custom: e.body_part === null && !progress.some((p) => p.name === e.name),
-    sets: Array.from({ length: e.sets }, () => ({ kg: e.weight_kg === null ? "" : String(e.weight_kg), reps: "" })),
+    sets: e.sets.map((s) => ({ kg: s.weight_kg === null ? "" : String(s.weight_kg), reps: "" })),
     minutes: "",
     km: "",
+    segments: [],
   }));
 }
 
@@ -350,7 +384,51 @@ function fromExercise(exercise: Exercise, known: Set<string>): Entry {
     sets: exercise.sets.map((s) => ({ kg: String(s.weight_kg), reps: String(s.reps) })),
     minutes: exercise.minutes === null ? "" : String(exercise.minutes),
     km: exercise.distance_km === null ? "" : String(exercise.distance_km),
+    segments: (exercise.segments ?? []).map(toSegmentEntry),
   };
+}
+
+// Treadmill segments: minutes at a speed and incline, one row per change, with the totals below.
+function Segments({ entry, onChange }: { entry: Entry; onChange: (segments: SegmentEntry[]) => void }) {
+  const decimal = { inputMode: "decimal" as const };
+  const set = (i: number, change: Partial<SegmentEntry>) => onChange(entry.segments.map((g, j) => (j === i ? { ...g, ...change } : g)));
+  const minutes = entry.segments.reduce((sum, g) => sum + (Number(g.minutes) || 0), 0);
+  const allSpeeds = entry.segments.every((g) => Number(g.speed) > 0);
+  const km = entry.segments.reduce((sum, g) => sum + ((Number(g.minutes) || 0) / 60) * (Number(g.speed) || 0), 0);
+  return (
+    <div className="stack">
+      <div className="segment-row muted small" aria-hidden="true">
+        <span>min</span>
+        <span>km/h</span>
+        <span>incline %</span>
+        <span />
+      </div>
+      {entry.segments.map((g, i) => (
+        <div key={i} className="segment-row">
+          <input aria-label={`Segment ${i + 1} minutes`} placeholder="min" {...decimal} value={g.minutes} onChange={(e) => set(i, { minutes: e.target.value })} />
+          <input aria-label={`Segment ${i + 1} speed in km/h`} placeholder="km/h" {...decimal} value={g.speed} onChange={(e) => set(i, { speed: e.target.value })} />
+          <input aria-label={`Segment ${i + 1} incline in %`} placeholder="%" {...decimal} value={g.incline} onChange={(e) => set(i, { incline: e.target.value })} />
+          <button
+            type="button"
+            className="link"
+            aria-label={`Remove segment ${i + 1}`}
+            disabled={entry.segments.length === 1}
+            onClick={() => onChange(entry.segments.filter((_, j) => j !== i))}
+          >
+            ×
+          </button>
+        </div>
+      ))}
+      <div className="workout-head">
+        <button type="button" className="link" onClick={() => onChange([...entry.segments, blankSegment()])}>
+          + Add segment
+        </button>
+        <span className="muted small tabular">
+          {Math.round(minutes * 10) / 10} min{allSpeeds && km > 0 ? ` · ${Math.round(km * 100) / 100} km` : ""}
+        </span>
+      </div>
+    </div>
+  );
 }
 
 // A number field with − and + either side, for one-handed logging between sets.
@@ -455,25 +533,43 @@ function WorkoutForm({
     if (value === OTHER) return update(index, { name: "", custom: true });
     const cardio = kinds.get(value) === "cardio";
     const entry = entries[index];
+    // A treadmill starts from your last treadmill session's segments, to change what differs.
+    const lastSegments = workouts.flatMap((w) => w.exercises).find((e) => segmented(e.name) && e.segments?.length)?.segments ?? [];
     update(index, {
       name: value,
       custom: false,
       sets: cardio ? [] : entry.sets.length > 0 ? entry.sets : blankSets(3),
       minutes: cardio ? entry.minutes : "",
       km: cardio ? entry.km : "",
+      segments: cardio && segmented(value) ? (lastSegments.length > 0 ? lastSegments.map(toSegmentEntry) : [blankSegment()]) : [],
     });
   }
 
   function toExercise(entry: Entry): Exercise | string {
     const name = entry.name.trim();
     if (!name) return "Choose an exercise for each row, or remove the empty ones.";
+    if (isCardio(entry) && entry.segments.length > 0) {
+      const segments = entry.segments.filter((g) => g.minutes || g.speed || g.incline);
+      if (segments.length === 0 || segments.some((g) => !g.minutes)) return `${name}: enter the minutes for each segment.`;
+      return {
+        name,
+        sets: [],
+        minutes: segments.reduce((sum, g) => sum + Number(g.minutes), 0),
+        distance_km: null, // worked out on the server from the segments' speeds
+        segments: segments.map((g) => ({
+          minutes: Number(g.minutes),
+          speed_kmh: g.speed ? Number(g.speed) : null,
+          incline_pct: g.incline ? Number(g.incline) : null,
+        })),
+      };
+    }
     if (isCardio(entry)) {
       if (!entry.minutes) return `${name}: enter the minutes.`;
-      return { name, sets: [], minutes: Number(entry.minutes), distance_km: entry.km ? Number(entry.km) : null };
+      return { name, sets: [], minutes: Number(entry.minutes), distance_km: entry.km ? Number(entry.km) : null, segments: [] };
     }
     const sets = entry.sets.filter((s) => s.kg !== "" || s.reps !== "");
     if (sets.length === 0 || sets.some((s) => s.kg === "" || s.reps === "")) return `${name}: enter kg and reps for each set (0 kg for bodyweight).`;
-    return { name, sets: sets.map((s) => ({ weight_kg: Number(s.kg), reps: Number(s.reps) })), minutes: null, distance_km: null };
+    return { name, sets: sets.map((s) => ({ weight_kg: Number(s.kg), reps: Number(s.reps) })), minutes: null, distance_km: null, segments: [] };
   }
 
   async function submit(event: React.FormEvent) {
@@ -590,7 +686,8 @@ function WorkoutForm({
             const p = entry.name ? progressByKey.get(exerciseKey(entry.name)) : undefined;
             const canUse =
               p?.suggestion === "increase" || p?.suggestion === "decrease"
-                ? entry.sets.some((s) => Number(s.kg) === p.last_top_weight_kg)
+                ? entry.sets.some((s) => Number(s.kg) === p.last_top_weight_kg) &&
+                  !entry.sets.some((s) => Number(s.kg) === p.suggested_weight_kg) // already planned at the new weight
                 : false;
             // An exercise carried over from last time stays selectable even if it belongs to another part.
             const extra = entry.name && !entry.custom && !shown.has(entry.name) && !yours.includes(entry.name) ? [entry.name] : [];
@@ -639,7 +736,9 @@ function WorkoutForm({
               {entry.custom && (
                 <input aria-label="Exercise name" placeholder="Exercise name" value={entry.name} maxLength={80} onChange={(e) => update(index, { name: e.target.value })} />
               )}
-              {isCardio(entry) ? (
+              {isCardio(entry) && entry.segments.length > 0 ? (
+                <Segments entry={entry} onChange={(segments) => update(index, { segments })} />
+              ) : isCardio(entry) ? (
                 <div className="row even">
                   <input aria-label="Minutes" placeholder="Minutes" {...decimal} value={entry.minutes} onChange={(e) => update(index, { minutes: e.target.value })} />
                   <input aria-label="Distance in km" placeholder="km (optional)" {...decimal} value={entry.km} onChange={(e) => update(index, { km: e.target.value })} />

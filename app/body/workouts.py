@@ -2,13 +2,16 @@
 
 The plain-text log format is what the iPhone Shortcut sends (the dashboard sends
 exercises as structured sets). One exercise per line, sets as WEIGHTxREPS, with
-an optional xSETS for repeated sets; cardio as minutes and, optionally, km:
+an optional xSETS for repeated sets; cardio as minutes and, optionally, km, or as
+segments of minutes at a speed and incline (a treadmill session that changes them):
 
     Bench press: 60x8x3, 65x6
     Pull-up: 0x10x3
     Treadmill: 20 min, 3 km
+    Treadmill: 5 min @ 5 km/h 0%, 20 min @ 5 km/h 12%, 5 min @ 6.5 km/h 2%
 
-Weight is in kilograms; 0 means bodyweight. Parsing is deterministic: no model.
+Weight is in kilograms; 0 means bodyweight. On an assisted machine the weight is the
+assistance, so less is harder. Parsing is deterministic: no model.
 
 Each workout is also tagged with the body parts it trained. A split, such as
 Back + Biceps, is just that set of parts; there is no separate split record.
@@ -30,6 +33,10 @@ MAX_SETS = 50
 
 _SET = re.compile(r"^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+)(?:\s*[x×]\s*(\d+))?$", re.IGNORECASE)
 _CARDIO = re.compile(r"^(\d+(?:\.\d+)?)\s*(min|km)$", re.IGNORECASE)
+_SEGMENT = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*min\s*@\s*(?:(\d+(?:\.\d+)?)\s*km/h)?\s*(?:(\d+(?:\.\d+)?)\s*%)?$", re.IGNORECASE
+)
+MAX_SEGMENTS = 20
 
 
 class BodyPart(StrEnum):
@@ -59,13 +66,33 @@ class WorkoutSet(StrictModel):
     reps: int = Field(ge=1, le=1000)
 
 
+class CardioSegment(StrictModel):
+    """A stretch of cardio at one setting, such as 20 minutes walking at 5 km/h on a 12% incline."""
+
+    minutes: float = Field(gt=0, le=600)
+    speed_kmh: float | None = Field(default=None, gt=0, le=30)
+    incline_pct: float | None = Field(default=None, ge=0, le=40)
+
+
 class Exercise(StrictModel):
-    """Strength: one or more sets. Cardio: minutes, and optionally distance, with no sets."""
+    """Strength: one or more sets. Cardio: minutes, and optionally distance, with no sets; or
+    segments, from which the total minutes and (when every segment has a speed) the distance follow."""
 
     name: str = Field(min_length=1, max_length=80)
     sets: list[WorkoutSet] = Field(default_factory=list, max_length=MAX_SETS)
     minutes: float | None = Field(default=None, gt=0, le=600)
     distance_km: float | None = Field(default=None, gt=0, le=300)
+    segments: list[CardioSegment] = Field(default_factory=list, max_length=MAX_SEGMENTS)
+
+    @model_validator(mode="before")
+    @classmethod
+    def totals_from_segments(cls, data):
+        if isinstance(data, dict) and data.get("segments"):
+            segments = [CardioSegment.model_validate(s) for s in data["segments"]]
+            data = {**data, "minutes": round(sum(s.minutes for s in segments), 2)}
+            if all(s.speed_kmh for s in segments):
+                data["distance_km"] = round(sum(s.minutes / 60 * s.speed_kmh for s in segments), 2) or None
+        return data
 
     @model_validator(mode="after")
     def sets_or_minutes(self) -> Self:
@@ -122,6 +149,19 @@ class Split(StrictModel):
     exercises: list[Exercise]  # the same workout's exercises; empty if never logged
 
 
+ASSIST_STEP_KG = 5.0  # assistance stacks move in plates of about 5 kg
+
+
+def is_assisted(name: str) -> bool:
+    """An assisted machine (pull-up, dip): the weight helps you, so less weight is harder."""
+    return "assisted" in exercise_key(name)
+
+
+def top_weight(name: str, weights: list[float]) -> float:
+    """The hardest weight: the heaviest, or on an assisted machine the least assistance."""
+    return min(weights) if is_assisted(name) else max(weights)
+
+
 # Double progression: stay at a weight until every set at it reaches TARGET_REPS, then add
 # STEP_KG; if the reps fell away under LOW_REPS within the session, drop about 10% and build
 # back up. Steady low reps (such as 5x5) are a deliberate heavy plan and keep their weight.
@@ -154,15 +194,23 @@ class ExerciseProgress(StrictModel):
     previous_top_weight_kg: float | None  # top weight in the session before the last
     best_top_weight_kg: float
     last_top_reps: list[int]  # reps of each set at the top weight in the last session
+    assisted: bool  # an assisted machine: the "top" weight is the least assistance, and progress lowers it
     suggestion: Suggestion | None  # None for bodyweight-only exercises
     suggested_weight_kg: float | None
     history: list[TopSet]  # the top set of each of the last HISTORY_SESSIONS sessions, oldest first
 
 
-def suggest_load(top_kg: float, reps: list[int]) -> tuple[Suggestion, float] | None:
-    """Next session's weight from the last session's sets at the top weight."""
+def suggest_load(top_kg: float, reps: list[int], assisted: bool = False) -> tuple[Suggestion, float] | None:
+    """Next session's weight from the last session's sets at the top weight. INCREASE means
+    harder: more weight, or on an assisted machine less assistance; DECREASE means easier."""
     if top_kg <= 0:
-        return None  # bodyweight: progress by adding reps
+        return None  # bodyweight, or no assistance left: progress by adding reps
+    if assisted:
+        if min(reps) >= TARGET_REPS:
+            return Suggestion.INCREASE, max(top_kg - ASSIST_STEP_KG, 0)
+        if min(reps) < LOW_REPS and min(reps) < reps[0]:
+            return Suggestion.DECREASE, math.ceil(top_kg * 1.1 / ASSIST_STEP_KG) * ASSIST_STEP_KG
+        return Suggestion.KEEP, top_kg
     if min(reps) >= TARGET_REPS:
         return Suggestion.INCREASE, top_kg + STEP_KG
     lighter = math.floor(top_kg * 0.9 / STEP_KG) * STEP_KG
@@ -186,8 +234,15 @@ def parse_log(text: str) -> list[Exercise]:
         name = " ".join(name.split())
         if not separator or not name or len(name) > 80:
             raise ValueError(f"Line {number}: {_FORMAT_HINT}.")
-        sets, cardio = [], {}
+        sets, cardio, segments = [], {}, []
         for token in sets_text.split(","):
+            if (segment := _SEGMENT.match(token.strip())) and (segment[2] or segment[3]):
+                speed, incline = (float(v) if v else None for v in (segment[2], segment[3]))
+                try:
+                    segments.append(CardioSegment(minutes=float(segment[1]), speed_kmh=speed, incline_pct=incline))
+                except ValueError:
+                    raise ValueError(f"Line {number}: a segment is 1-600 min, up to 30 km/h and 0-40% incline.") from None
+                continue
             if cardio_match := _CARDIO.match(token.strip()):
                 cardio["minutes" if cardio_match[2].lower() == "min" else "distance_km"] = float(cardio_match[1])
                 continue
@@ -200,6 +255,11 @@ def parse_log(text: str) -> list[Exercise]:
             sets.extend(WorkoutSet(weight_kg=weight, reps=reps) for _ in range(repeat))
         if len(sets) > MAX_SETS:
             raise ValueError(f"Line {number}: at most {MAX_SETS} sets per exercise.")
+        if segments:
+            if sets or cardio or len(segments) > MAX_SEGMENTS:
+                raise ValueError(f"Line {number}: write cardio as segments only, up to {MAX_SEGMENTS}, e.g. '20 min @ 5 km/h 12%'.")
+            exercises.append(Exercise(name=name, segments=segments))
+            continue
         if cardio and (sets or "minutes" not in cardio or not 0 < cardio["minutes"] <= 600 or not 0 < cardio.get("distance_km", 1) <= 300):
             raise ValueError(f"Line {number}: cardio is minutes (1-600) and, optionally, km (up to 300), with no sets.")
         exercises.append(Exercise(name=name, sets=sets, **cardio))
@@ -210,10 +270,19 @@ def parse_log(text: str) -> list[Exercise]:
     return exercises
 
 
+def format_segment(segment: CardioSegment) -> str:
+    speed = f" {segment.speed_kmh:g} km/h" if segment.speed_kmh is not None else ""
+    incline = f" {segment.incline_pct:g}%" if segment.incline_pct is not None else ""
+    return f"{segment.minutes:g} min @{speed}{incline}"
+
+
 def format_log(exercises: list[Exercise]) -> str:
     """The inverse of parse_log: consecutive identical sets are written once with xSETS."""
     lines = []
     for exercise in exercises:
+        if exercise.segments:
+            lines.append(f"{exercise.name}: " + ", ".join(map(format_segment, exercise.segments)))
+            continue
         if exercise.minutes is not None:
             distance = f", {exercise.distance_km:g} km" if exercise.distance_km is not None else ""
             lines.append(f"{exercise.name}: {exercise.minutes:g} min{distance}")
@@ -267,10 +336,11 @@ def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
     summaries = []
     for key, history in sessions.items():
         last_workout, last_sets = history[0]
-        tops = [max(s.weight_kg for s in sets) for _, sets in history]
         name = next(e.name for e in last_workout.exercises if exercise_key(e.name) == key)
+        assisted = is_assisted(name)
+        tops = [top_weight(name, [s.weight_kg for s in sets]) for _, sets in history]
         top_reps = [s.reps for s in last_sets if s.weight_kg == tops[0]]
-        suggestion, suggested = suggest_load(tops[0], top_reps) or (None, None)
+        suggestion, suggested = suggest_load(tops[0], top_reps, assisted) or (None, None)
         summaries.append(
             ExerciseProgress(
                 name=name,
@@ -279,8 +349,9 @@ def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
                 last_top_weight_kg=tops[0],
                 last_volume_kg=sum(s.weight_kg * s.reps for s in last_sets),
                 previous_top_weight_kg=tops[1] if len(tops) > 1 else None,
-                best_top_weight_kg=max(tops),
+                best_top_weight_kg=top_weight(name, tops),
                 last_top_reps=top_reps,
+                assisted=assisted,
                 suggestion=suggestion,
                 suggested_weight_kg=suggested,
                 history=[

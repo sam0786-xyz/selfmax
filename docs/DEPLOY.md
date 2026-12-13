@@ -13,6 +13,19 @@ gcloud run deploy selfmax --source . --region us-central1 --project selfmax-2027
 
 Environment variables, the secret, the service account, and the instance limits carry over from the previous revision.
 
+## Keeping the app warm
+
+Cloud Run stops the instance after about 15 idle minutes, and starting it again takes about 10 seconds, so opening the app after a pause was slow. A Cloud Scheduler job requests the public `/health` route (no data, no sign-in) every 10 minutes from 06:00 to 00:59 IST, so the instance stays up while the app is likely to be used. Requests are billed only while they run, so this costs almost nothing; an always-on instance would cost about $10 a month.
+
+```bash
+gcloud services enable cloudscheduler.googleapis.com --project selfmax-2027
+gcloud scheduler jobs create http selfmax-keep-warm --project selfmax-2027 --location us-central1 \
+  --schedule "*/10 0,6-23 * * *" --time-zone "Asia/Kolkata" \
+  --uri "https://selfmax-523686991612.us-central1.run.app/health" --http-method GET --attempt-deadline 30s
+```
+
+Pause it with `gcloud scheduler jobs pause selfmax-keep-warm --project selfmax-2027 --location us-central1`.
+
 ## One-time setup (already done)
 
 ```bash
