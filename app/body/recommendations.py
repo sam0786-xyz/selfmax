@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from app.body.checkins import DUE_DAYS, CheckIn
 from app.body.meals import DayTotals, Meal, Targets, daily_totals
 from app.body.store import get_checkin_store, get_meal_store, get_store, get_targets_store
-from app.body.workouts import Workout, exercise_key, split_label, summarize_splits
+from app.body.workouts import Workout, exercise_key, is_assisted, split_label, summarize_splits, top_weight
 from app.platform.recommendations import review
 from app.platform.schemas import Domain, Evidence, Recommendation
 
@@ -97,7 +97,8 @@ def _sessions_by_exercise(workouts: list[Workout]) -> dict[str, list[_Session]]:
             key = exercise_key(exercise.name)
             for s in exercise.sets:
                 session = seen.get(key)
-                if session is None or s.weight_kg > session.top_kg:
+                hardest = session and top_weight(exercise.name, [s.weight_kg, session.top_kg])
+                if session is None or hardest == s.weight_kg != session.top_kg:
                     seen[key] = _Session(workout, exercise.name, s.weight_kg, s.reps)
                 elif s.weight_kg == session.top_kg:
                     session.top_reps = max(session.top_reps, s.reps)
@@ -125,9 +126,14 @@ def _progression_stalls(workouts: list[Workout], today: date, now: datetime) -> 
             review(
                 Domain.BODY,
                 f"body.progression_stall:{key}:{latest.top_kg:g}:{first.workout.id}",
-                f"{latest.name}: {latest.top_kg:g} kg for {len(run)} sessions",
-                "Your top set has not gone up in weight or reps. If the last sets felt manageable, try about 2.5 kg more "
-                "next time; if they were a grind, a lighter week may help you progress again.",
+                f"{latest.name}: {latest.top_kg:g} kg{' assistance' if is_assisted(latest.name) else ''} for {len(run)} sessions",
+                (
+                    "Your best set has not got harder or added reps. If the last sets felt manageable, try about 5 kg less "
+                    "assistance next time; if they were a grind, a lighter week may help you progress again."
+                    if is_assisted(latest.name)
+                    else "Your top set has not gone up in weight or reps. If the last sets felt manageable, try about 2.5 kg more "
+                    "next time; if they were a grind, a lighter week may help you progress again."
+                ),
                 f"Top sets in your last {len(run)} {latest.name} sessions, oldest first: {sets}.",
                 [
                     Evidence(

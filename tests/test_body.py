@@ -3,7 +3,17 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from app.body.store import get_checkin_store, get_store
-from app.body.workouts import BodyPart, Suggestion, Workout, format_log, parse_log, suggest_load, summarize_progress, summarize_splits
+from app.body.workouts import (
+    BodyPart,
+    Exercise,
+    Suggestion,
+    Workout,
+    format_log,
+    parse_log,
+    suggest_load,
+    summarize_progress,
+    summarize_splits,
+)
 from tests.conftest import AUTH, MemoryStore
 
 
@@ -297,3 +307,54 @@ class TestRoutes:
         assert client.delete(f"/v1/body/workouts/{workout_id}", headers=AUTH).status_code == 204
         assert client.delete(f"/v1/body/workouts/{workout_id}", headers=AUTH).status_code == 404
         assert client.delete("/v1/body/workouts/not-an-id", headers=AUTH).status_code == 422
+
+
+class TestAssisted:
+    def test_less_assistance_is_progress(self):
+        assert suggest_load(30, [12, 12], assisted=True) == (Suggestion.INCREASE, 25)
+        assert suggest_load(5, [12], assisted=True) == (Suggestion.INCREASE, 0)  # next: no assistance
+        assert suggest_load(30, [10, 4], assisted=True) == (Suggestion.DECREASE, 35)  # more help
+        assert suggest_load(30, [10, 9], assisted=True) == (Suggestion.KEEP, 30)
+        assert suggest_load(0, [8], assisted=True) is None
+
+    def test_progress_tracks_the_least_assistance(self):
+        older = workout(date(2026, 11, 20), "Assisted pull-up machine: 45x10, 40x8", minutes=1)
+        newer = workout(date(2026, 11, 27), "Assisted pull-up machine: 40x12, 35x12")
+        (p,) = summarize_progress([older, newer])
+        assert p.assisted and (p.last_top_weight_kg, p.previous_top_weight_kg, p.best_top_weight_kg) == (35, 40, 35)
+        assert (p.suggestion, p.suggested_weight_kg) == (Suggestion.INCREASE, 30)
+        assert [h.weight_kg for h in p.history] == [40, 35]
+
+
+class TestCardioSegments:
+    def test_totals_follow_from_segments(self):
+        run = Exercise(name="Treadmill", segments=[
+            {"minutes": 5, "speed_kmh": 5, "incline_pct": 0}, {"minutes": 20, "speed_kmh": 5.5, "incline_pct": 12},
+        ])
+        assert (run.minutes, run.distance_km) == (25, 2.25)
+        no_speed = Exercise(name="Treadmill", segments=[{"minutes": 10, "incline_pct": 8}])
+        assert (no_speed.minutes, no_speed.distance_km) == (10, None)
+
+    def test_log_round_trip(self):
+        text = "Treadmill: 5 min @ 5 km/h 0%, 20 min @ 5.5 km/h 12%, 5 min @ 10%"
+        (run,) = parse_log(text)
+        assert [(s.minutes, s.speed_kmh, s.incline_pct) for s in run.segments] == [(5, 5, 0), (20, 5.5, 12), (5, None, 10)]
+        assert run.minutes == 30 and run.distance_km is None  # one segment has no speed
+        assert format_log([run]) == text
+
+    @pytest.mark.parametrize("line", ["Treadmill: 5 min @ 5 km/h, 20 min", "Treadmill: 5 min @ 50 km/h", "Treadmill: 5 min @ 5 km/h, 60x8"])
+    def test_bad_segments(self, line):
+        with pytest.raises(ValueError):
+            parse_log(line)
+
+    def test_segments_through_the_api(self, client, store):
+        body = {"performed_on": "2026-12-02", "body_parts": ["cardio"], "exercises": [
+            {"name": "Treadmill", "segments": [
+                {"minutes": 10, "speed_kmh": 6, "incline_pct": 2}, {"minutes": 15, "speed_kmh": 5, "incline_pct": 10},
+            ]},
+        ]}
+        response = client.post("/v1/body/workouts", headers=AUTH, json=body)
+        assert response.status_code == 201
+        (run,) = response.json()["exercises"]
+        assert (run["minutes"], run["distance_km"], len(run["segments"])) == (25, 2.25, 2)
+        assert client.get("/v1/body/splits", headers=AUTH).json()["Cardio"]["log"] == "Treadmill: 10 min @ 6 km/h 2%, 15 min @ 5 km/h 10%"

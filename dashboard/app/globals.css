@@ -1439,3 +1439,25 @@ details.numbers > summary {
 .plan li:last-child {
   border-bottom: 0;
 }
+
+/* A planned exercise's sets in order, the top set in bold. */
+.planned-sets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 2px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.planned-sets .top {
+  font-weight: 600;
+}
+
+/* Treadmill segments: minutes, speed and incline in a row, and a remove button. */
+.segment-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 28px;
+  gap: 8px;
+  align-items: center;
+}
