@@ -901,15 +901,155 @@ button.pick {
 /* --- Body: exercise rows with one line per set --- */
 
 .exercise {
+  scroll-margin-top: calc(100px + env(safe-area-inset-top)); /* clear of the page header */
   padding: 12px 0;
   border-bottom: 1px solid var(--border);
 }
 
 .set-row {
   display: grid;
-  grid-template-columns: 40px 1fr 1fr 28px;
+  grid-template-columns: 40px 1fr 1fr 40px;
   align-items: center;
   gap: 8px;
+}
+
+/* Tick a set off: outlined until done. */
+button.tick-set {
+  padding: 0;
+  background: none;
+  border-color: var(--border);
+  color: var(--faint);
+}
+
+button.tick-set.on {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+
+/* The open workout: one exercise unfolded, the others a line each. */
+button.folded {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--text);
+  font-weight: 500;
+  text-align: left;
+}
+
+button.folded span:last-child {
+  color: var(--muted);
+}
+
+button.folded.done span:last-child {
+  color: var(--primary);
+}
+
+button.fold {
+  min-height: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-size: 17px;
+  text-align: left;
+}
+
+.links {
+  display: flex;
+  flex-shrink: 0;
+  gap: 16px;
+}
+
+/* Exercises to choose from, scrolling inside the form. */
+.picker {
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-field);
+  padding: 8px 12px;
+}
+
+.picker button {
+  display: block;
+  width: 100%;
+  padding: 10px 0;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--text);
+  font-weight: 500;
+  text-align: left;
+}
+
+.picker > div:not(:first-child) {
+  margin-top: 12px;
+}
+
+.picker button.new {
+  border-bottom: 0;
+  color: var(--primary);
+}
+
+/* The rest countdown, above the save status. */
+.rest {
+  flex-basis: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.rest.over {
+  color: var(--primary);
+}
+
+/* Sets per muscle: a thin bar each, with a line where the useful range starts. */
+.muscle-sets {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 10px 12px;
+}
+
+.muscle-sets li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+.muscle-sets .track {
+  position: relative;
+  height: 10px;
+  border-radius: 0 4px 4px 0;
+  background: var(--card-high);
+}
+
+.muscle-sets .track i {
+  display: block;
+  height: 100%;
+  border-radius: 0 4px 4px 0;
+  background: var(--chart);
+}
+
+.muscle-sets .track b {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--text);
 }
 
 /* − field + as one control: the buttons share the field's border and height. */
@@ -1281,6 +1421,10 @@ details.numbers > summary {
     padding-left: 32px;
     padding-right: 32px;
   }
+
+  .card.wide {
+    grid-column: 1 / -1;
+  }
 }
 
 /* --- Money figures: allocation split, return by holding, parents' step-down --- */
@@ -1473,10 +1617,15 @@ details.numbers > summary {
   bottom: calc(var(--tabbar) - 4px + env(safe-area-inset-bottom)); /* tucked under the tab bar, so nothing shows between */
   z-index: 10;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 8px 0 12px;
   background: var(--card);
   border-top: 1px solid var(--border);
+}
+
+.save-bar [role="status"] {
+  flex: 1;
 }

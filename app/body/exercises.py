@@ -20,6 +20,7 @@ class CatalogueEntry(StrictModel):
     name: str
     body_part: BodyPart
     kind: Kind
+    rest_seconds: int  # between sets; 0 for cardio
 
 
 _S, _C = Kind.STRENGTH, Kind.CARDIO
@@ -71,7 +72,23 @@ _CARDIO = [
     "Outdoor walk", "Cycling (outdoor)", "Swimming",
 ]
 
+# Rest between sets: 2-3 minutes after big lifts, 1-2 for arms, core and single-joint moves.
+BIG_LIFT_REST, SMALL_LIFT_REST = 150, 90
+_SMALL_PARTS = {_P.BICEPS, _P.TRICEPS, _P.CORE}
+_SMALL_WORDS = ("fly", "pec deck", "crossover", "raise", "curl", "extension", "straight-arm", "shrug", "face pull", "kickback",
+                "abduction", "adduction", "pullover")
+
+
+def _rest(name: str, part: BodyPart) -> int:
+    small = part in _SMALL_PARTS or any(word in name.lower() for word in _SMALL_WORDS)
+    return SMALL_LIFT_REST if small else BIG_LIFT_REST
+
+
 CATALOGUE: list[CatalogueEntry] = [
-    *(CatalogueEntry(name=name, body_part=part, kind=_S) for part, names in _CATALOGUE.items() for name in names),
-    *(CatalogueEntry(name=name, body_part=_P.CARDIO, kind=_C) for name in _CARDIO),
+    *(
+        CatalogueEntry(name=name, body_part=part, kind=_S, rest_seconds=_rest(name, part))
+        for part, names in _CATALOGUE.items()
+        for name in names
+    ),
+    *(CatalogueEntry(name=name, body_part=_P.CARDIO, kind=_C, rest_seconds=0) for name in _CARDIO),
 ]
