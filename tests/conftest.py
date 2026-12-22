@@ -29,6 +29,9 @@ class MemoryStore:
     def add(self, record):
         self.records[record.id] = record
 
+    def get(self, record_id):
+        return self.records.get(record_id)
+
     def recent(self, limit):
         ordered = sorted(self.records.values(), key=lambda r: (getattr(r, self.date_field), r.created_at), reverse=True)
         return ordered[:limit]

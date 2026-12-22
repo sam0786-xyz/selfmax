@@ -302,6 +302,22 @@ class TestRoutes:
         assert {e["body_part"] for e in catalogue} == {p.value for p in BodyPart}
         assert {e["kind"] for e in catalogue if e["body_part"] == "cardio"} == {"cardio"}
 
+    def test_saving_again_updates_the_same_workout(self, client, store):
+        url = f"/v1/body/workouts/{'a' * 32}"
+        bench = {"name": "Bench", "sets": [{"weight_kg": 40, "reps": 10}]}
+        body = {"performed_on": "2026-12-02", "body_parts": ["chest"], "exercises": [bench]}
+        first = client.put(url, headers=AUTH, json=body)
+        assert first.status_code == 200 and first.json()["id"] == "a" * 32
+
+        bench["sets"].append({"weight_kg": 45, "reps": 8})
+        second = client.put(url, headers=AUTH, json=body).json()
+        assert second["created_at"] == first.json()["created_at"]
+        (saved,) = client.get("/v1/body/workouts", headers=AUTH).json()
+        assert len(saved["exercises"][0]["sets"]) == 2
+
+        assert client.put(url, json=body).status_code == 401
+        assert client.put("/v1/body/workouts/not-an-id", headers=AUTH, json=body).status_code == 422
+
     def test_delete(self, client, store):
         workout_id = log(client, "Squat: 100x5").json()["id"]
         assert client.delete(f"/v1/body/workouts/{workout_id}", headers=AUTH).status_code == 204

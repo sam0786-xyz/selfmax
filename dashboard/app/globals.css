@@ -1450,6 +1450,11 @@ details.numbers > summary {
   list-style: none;
 }
 
+.plan .planned-sets li {
+  padding: 0;
+  border: 0;
+}
+
 .planned-sets .top {
   font-weight: 600;
 }
@@ -1460,4 +1465,18 @@ details.numbers > summary {
   grid-template-columns: 1fr 1fr 1fr 28px;
   gap: 8px;
   align-items: center;
+}
+
+/* Save status and button, in view above the tab bar however long the workout gets. */
+.save-bar {
+  position: sticky;
+  bottom: calc(var(--tabbar) - 4px + env(safe-area-inset-bottom)); /* tucked under the tab bar, so nothing shows between */
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0 12px;
+  background: var(--card);
+  border-top: 1px solid var(--border);
 }

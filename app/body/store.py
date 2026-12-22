@@ -27,6 +27,10 @@ class DatedStore[R: Record]:
     def add(self, record: R) -> None:
         self._ref().document(record.id).set(record.model_dump(mode="json"))
 
+    def get(self, record_id: str) -> R | None:
+        snapshot = self._ref().document(record_id).get()
+        return self.record_type.model_validate(snapshot.to_dict()) if snapshot.exists else None
+
     def recent(self, limit: int) -> list[R]:
         query = self._ref().order_by(self.date_field, direction=fs.Query.DESCENDING).limit(limit)
         records = [self.record_type.model_validate(doc.to_dict()) for doc in query.stream()]
