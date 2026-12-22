@@ -97,8 +97,8 @@ FADE_REPS = 3  # reps lost across sets at the top weight that count as fading
 STALL_SESSIONS = 3
 RECOVERY_DAYS = 2
 
-_PART_OF = {exercise_key(e.name): e.body_part for e in CATALOGUE}
-_SLOT_OF = {exercise_key(name): (part, i) for part, slots in SLOTS.items() for i, (_, names) in enumerate(slots) for name in names}
+PART_OF = {exercise_key(e.name): e.body_part for e in CATALOGUE}
+SLOT_OF = {exercise_key(name): (part, i) for part, slots in SLOTS.items() for i, (_, names) in enumerate(slots) for name in names}
 
 
 class PlannedSet(StrictModel):
@@ -232,7 +232,7 @@ def plan_for(day: date, workouts: list[Workout], parts: list[BodyPart] | None = 
         if back_off:
             note += " It faded last time, so after the top set finish with a lighter back-off set."
         if p is not None and _stalled(p):
-            slot = _SLOT_OF.get(exercise_key(name))
+            slot = SLOT_OF.get(exercise_key(name))
             options = SLOTS[slot[0]][slot[1]][1] if slot else []
             swap = next((o for o in options if exercise_key(o) not in taken() and exercise_key(o) != exercise_key(name)), None)
             note += f" Stuck at {_kg(p.last_top_weight_kg, p.assisted)} for {STALL_SESSIONS} sessions: take a lighter week"
@@ -247,9 +247,9 @@ def plan_for(day: date, workouts: list[Workout], parts: list[BodyPart] | None = 
     carried = [e for e in (last.exercises if last else []) if e.sets]
     for part in parts:
         for exercise in carried:
-            if _PART_OF.get(exercise_key(exercise.name)) == part and exercise_key(exercise.name) not in taken():
+            if PART_OF.get(exercise_key(exercise.name)) == part and exercise_key(exercise.name) not in taken():
                 add(exercise.name, part, len(exercise.sets))
-        covered = {_SLOT_OF.get(key) for key in taken()}
+        covered = {SLOT_OF.get(key) for key in taken()}
         for index, (covers, options) in enumerate(SLOTS.get(part, [])):
             if (part, index) in covered:
                 continue
@@ -257,7 +257,7 @@ def plan_for(day: date, workouts: list[Workout], parts: list[BodyPart] | None = 
             pick = max(done_before, key=lambda o: progress[exercise_key(o)].last_performed_on) if done_before else options[0]
             add(pick, part, DEFAULT_SETS, f"Added for {covers}. ")
     for exercise in carried:  # names not in the list, kept from last time
-        if exercise_key(exercise.name) not in _PART_OF and exercise_key(exercise.name) not in taken():
+        if exercise_key(exercise.name) not in PART_OF and exercise_key(exercise.name) not in taken():
             add(exercise.name, None, len(exercise.sets))
 
     if last is None:

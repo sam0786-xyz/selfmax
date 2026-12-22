@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
-from app.body import checkins, meals, plan
+from app.body import checkins, insights, meals, plan
 from app.body.checkins import CheckIn, CheckInIn
 from app.body.exercises import CATALOGUE, CatalogueEntry
 from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto, MealRecheck, Targets
@@ -89,6 +89,23 @@ def list_exercises() -> list[CatalogueEntry]:
 @router.get("/workouts/progress")
 def workout_progress(store: DatedStore[Workout] = Depends(get_store)) -> list[ExerciseProgress]:
     return summarize_progress(store.recent(PROGRESS_WINDOW))
+
+
+@router.get("/workouts/weekly-sets")
+def weekly_sets(store: DatedStore[Workout] = Depends(get_store)) -> insights.WeeklySets:
+    """Sets per muscle over the last 7 days, against the usual weekly range."""
+    return insights.weekly_sets(_today(), store.recent(PROGRESS_WINDOW))
+
+
+@router.get("/workouts/{workout_id}/summary")
+def workout_summary(
+    workout_id: str = Path(pattern=RECORD_ID), store: DatedStore[Workout] = Depends(get_store)
+) -> insights.WorkoutSummary:
+    """A finished workout against the ones before it: volume, new bests, and what to aim for next."""
+    workout = store.get(workout_id)
+    if workout is None:
+        raise HTTPException(status_code=404, detail="Workout not found.")
+    return insights.summarize_workout(workout, store.recent(PROGRESS_WINDOW))
 
 
 @router.get("/splits")
