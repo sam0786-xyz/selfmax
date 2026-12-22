@@ -38,6 +38,20 @@ router = APIRouter(prefix="/v1/body", dependencies=[Depends(require_access)])
 
 @router.post("/workouts", status_code=201)
 def create_workout(body: WorkoutLog, store: DatedStore[Workout] = Depends(get_store)) -> Workout:
+    return _save_workout(uuid.uuid4().hex, datetime.now(UTC), body, store)
+
+
+@router.put("/workouts/{workout_id}")
+def put_workout(
+    body: WorkoutLog, workout_id: str = Path(pattern=RECORD_ID), store: DatedStore[Workout] = Depends(get_store)
+) -> Workout:
+    """Create or replace a workout under an id the dashboard chose, so it can save the same workout
+    again and again as sets are entered without making duplicates."""
+    existing = store.get(workout_id)
+    return _save_workout(workout_id, existing.created_at if existing else datetime.now(UTC), body, store)
+
+
+def _save_workout(workout_id: str, created_at: datetime, body: WorkoutLog, store: DatedStore[Workout]) -> Workout:
     if body.exercises is not None:
         exercises = [e.model_copy(update={"name": " ".join(e.name.split())}) for e in body.exercises]
     else:
@@ -46,12 +60,12 @@ def create_workout(body: WorkoutLog, store: DatedStore[Workout] = Depends(get_st
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error))
     workout = Workout(
-        id=uuid.uuid4().hex,
+        id=workout_id,
         domain=Domain.BODY,
         owner=config.OWNER,
         schema_version=SCHEMA_VERSION,
         provenance=Provenance.USER_ENTERED,
-        created_at=datetime.now(UTC),
+        created_at=created_at,
         performed_on=body.performed_on,
         body_parts=body.body_parts,
         exercises=exercises,
