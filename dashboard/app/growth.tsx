@@ -8,7 +8,7 @@ import { Skeleton } from "./ui";
 const KINDS = ["career", "learning", "project", "personal"] as const;
 type Kind = (typeof KINDS)[number];
 type Milestone = { id: string; title: string; due_on: string | null; done_at: string | null };
-type Goal = { id: string; title: string; kind: Kind; status: "active" | "done" | "archived"; milestones: Milestone[] };
+type Goal = { sessions: {day:string; minutes:number; note:string; milestone_id:string|null}[]; id: string; title: string; kind: Kind; status: "active" | "done" | "archived"; milestones: Milestone[] };
 type PriorityView = { goal_id: string; milestone_id: string; goal_title: string; title: string; done: boolean };
 type WeekView = {
   week_start: string;
@@ -84,7 +84,7 @@ export function GrowthCard() {
 
   return (
     <section className="card">
-      <h2>Growth</h2>
+      <h2>Goals & priorities</h2>
       <Week week={week} goals={active} change={change} />
       {active.map((goal) => (
         <GoalItem key={goal.id} goal={goal} change={change} />
@@ -212,6 +212,9 @@ function GoalItem({ goal, change }: { goal: Goal; change: Change }) {
   const [chosen, setChosen] = useState<string[]>([]);
   const [suggesting, setSuggesting] = useState(false);
   const [message, setMessage] = useState("");
+  const [minutes,setMinutes] = useState("25");
+  const [note,setNote] = useState("");
+  const [focus,setFocus] = useState("");
   const done = goal.milestones.filter((m) => m.done_at).length;
   const url = `/v1/growth/goals/${goal.id}`;
 
@@ -269,6 +272,23 @@ function GoalItem({ goal, change }: { goal: Goal; change: Change }) {
             </button>
           </div>
         ))}
+        <details>
+          <summary>Focus sessions · {goal.sessions.reduce((n,s) => n+s.minutes,0)} min</summary>
+          <form className="stack" onSubmit={async (e) => {
+            e.preventDefault();
+            const day = new Date().toLocaleDateString("sv-SE");
+            const res = await change(url + "/sessions","POST",{ day, minutes:Number(minutes), note, milestone_id:focus || null });
+            if (res?.ok) setNote("");
+          }}>
+            <label>Minutes<input type="number" min={1} max={1440} required value={minutes} onChange={(e) => setMinutes(e.target.value)}/></label>
+            <select aria-label="Milestone advanced" value={focus} onChange={(e) => setFocus(e.target.value)}>
+              <option value="">Whole goal</option>{goal.milestones.map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}
+            </select>
+            <input aria-label="Focus session note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder="What did you work on?" />
+            <button>Log focus session</button>
+            {goal.sessions.slice(-10).reverse().map((s,i) => <p className="small" key={i}>{s.day} · {s.minutes} min · {goal.milestones.find((m) => m.id === s.milestone_id)?.title} {s.note}</p>)}
+          </form>
+        </details>
         <form className="row" onSubmit={add}>
           <input aria-label="New milestone" placeholder="Add a milestone" value={newTitle} maxLength={120} onChange={(e) => setNewTitle(e.target.value)} />
           <button type="submit">Add</button>

@@ -1,11 +1,12 @@
 """Firestore storage for Body records. The Body module owns the `body_*`
 collections; no other module reads or writes them."""
 
+from google.api_core.exceptions import AlreadyExists, FailedPrecondition
 from google.cloud import firestore as fs
 
 from app.body.checkins import CheckIn
 from app.body.meals import Meal, Targets
-from app.body.workouts import Workout
+from app.body.workouts import TrainingProfile, Workout
 from app.platform import firestore
 from app.platform.schemas import Record
 
@@ -26,6 +27,21 @@ class DatedStore[R: Record]:
 
     def add(self, record: R) -> None:
         self._ref().document(record.id).set(record.model_dump(mode="json"))
+
+    def replace(self, record: R, previous: R | None) -> bool:
+        """Commit only if the record has not changed since the client revision check."""
+        ref = self._ref().document(record.id)
+        try:
+            if previous is None:
+                ref.create(record.model_dump(mode="json"))
+            else:
+                doc = ref.get()
+                if not doc.exists or self.record_type.model_validate(doc.to_dict()) != previous:
+                    return False
+                ref.update(record.model_dump(mode="json"), option=fs.LastUpdateOption(doc.update_time))
+        except (AlreadyExists, FailedPrecondition):
+            return False
+        return True
 
     def get(self, record_id: str) -> R | None:
         snapshot = self._ref().document(record_id).get()
@@ -70,3 +86,18 @@ class TargetsStore:
 
 def get_targets_store() -> TargetsStore:
     return TargetsStore()
+
+
+class TrainingStore:
+    def _ref(self):
+        return firestore.client().collection(SETTINGS).document("training")
+
+    def get(self) -> TrainingProfile:
+        return TrainingProfile.model_validate(self._ref().get().to_dict() or {})
+
+    def set(self, profile: TrainingProfile) -> None:
+        self._ref().set(profile.model_dump(mode="json"))
+
+
+def get_training_store() -> TrainingStore:
+    return TrainingStore()

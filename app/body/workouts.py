@@ -21,7 +21,7 @@ import math
 import re
 from datetime import date
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import AfterValidator, Field, model_validator
 
@@ -61,7 +61,51 @@ _PART_ORDER = list(BodyPart)
 _FORMAT_HINT = "write each line as 'Exercise: WEIGHTxREPS, ...', e.g. 'Bench press: 60x8x3, 65x6', or 'Treadmill: 20 min, 3 km'"
 
 
+class LiftSettings(StrictModel):
+    step: float = Field(default=2.5, gt=0, le=100)
+    low: int = Field(default=8, ge=1, le=100)
+    high: int = Field(default=12, ge=1, le=100)
+    rest: int = Field(default=120, ge=15, le=600)
+    setup: str = Field(default="", max_length=200)
+    per_hand: bool = False
+    preference: Literal["normal", "prefer", "exclude"] = "normal"
+
+    @model_validator(mode="after")
+    def valid_range(self) -> Self:
+        if self.low > self.high:
+            raise ValueError("Minimum reps cannot exceed maximum reps.")
+        return self
+
+
+class TrainingProfile(StrictModel):
+    days: list[Annotated[int, Field(ge=0, le=6)]] = Field(default_factory=lambda: list(range(6)), min_length=1, max_length=7)
+    minutes: int = Field(default=60, ge=15, le=180)
+    goal: Literal["Muscle growth", "Strength", "Consistency"] = "Muscle growth"
+    experience: Literal["New", "Regular", "Experienced"] = "Regular"
+    lifts: dict[Annotated[str, Field(min_length=1, max_length=80)], LiftSettings] = Field(default_factory=dict, max_length=200)
+
+    def rep_range(self, key: str) -> tuple[int, int]:
+        if pref := self.lifts.get(key):
+            return pref.low, pref.high
+        return (5, 8) if self.goal == "Strength" else (8, TARGET_REPS)
+
+    @model_validator(mode="after")
+    def distinct_days(self) -> Self:
+        self.days = sorted(set(self.days))
+        return self
+
+
+class Session(StrictModel):
+    short: bool = False
+    planned_sets: int = Field(default=0, ge=0, le=1500)
+    duration_seconds: int = Field(default=0, ge=0)
+    energy: Literal["Low", "Normal", "High"] | None = None
+    sleep_hours: float | None = Field(default=None, ge=0, le=24)
+    sore: bool = False
+
+
 class WorkoutSet(StrictModel):
+    kind: Literal["warm-up", "build-up", "top", "back-off", "working"] | None = Field(default=None, exclude_if=lambda v: v is None)
     weight_kg: float = Field(ge=0, le=1000)
     reps: int = Field(ge=1, le=1000)
 
@@ -79,6 +123,7 @@ class Exercise(StrictModel):
     segments, from which the total minutes and (when every segment has a speed) the distance follow."""
 
     name: str = Field(min_length=1, max_length=80)
+    effort: Literal["Easy", "Hard", "Max"] | None = None
     sets: list[WorkoutSet] = Field(default_factory=list, max_length=MAX_SETS)
     minutes: float | None = Field(default=None, gt=0, le=600)
     distance_km: float | None = Field(default=None, gt=0, le=300)
@@ -122,24 +167,36 @@ BodyParts = Annotated[list[BodyPart], Field(min_length=1, max_length=len(BodyPar
 class WorkoutLog(StrictModel):
     """What the dashboard (exercises) and the Shortcut (log text) send: one or the other."""
 
+    status: Literal["draft", "finished"] = "finished"
+    session: Session = Field(default_factory=Session)
+    revision: int = Field(default=0, ge=0)
     performed_on: date
     body_parts: BodyParts
     log: str | None = Field(default=None, min_length=1, max_length=4000)
-    exercises: list[Exercise] | None = Field(default=None, min_length=1, max_length=MAX_EXERCISES)
+    exercises: list[Exercise] | None = Field(default=None, max_length=MAX_EXERCISES)
     notes: str | None = Field(default=None, max_length=500)
 
     @model_validator(mode="after")
     def log_or_exercises(self) -> Self:
+        if self.status == "finished" and self.exercises == []:
+            raise ValueError("Add an exercise to finish the session.")
         if (self.log is None) == (self.exercises is None):
             raise ValueError("Send the workout as either a log or a list of exercises.")
         return self
 
 
 class Workout(Record):
+    status: Literal["draft", "finished"] = "finished"
+    session: Session = Field(default_factory=Session)
+    revision: int = Field(default=0, ge=0)
     performed_on: date
     body_parts: BodyParts
-    exercises: list[Exercise] = Field(min_length=1, max_length=MAX_EXERCISES)
+    exercises: list[Exercise] = Field(max_length=MAX_EXERCISES)
     notes: str | None = Field(default=None, max_length=500)
+
+    @property
+    def partial(self) -> bool:
+        return self.session.planned_sets > sum(len(e.sets) for e in self.exercises)
 
 
 class Split(StrictModel):
@@ -176,7 +233,7 @@ class Suggestion(StrEnum):
     DECREASE = "decrease"
 
 
-HISTORY_SESSIONS = 12  # top sets kept per exercise for its progress chart
+HISTORY_SESSIONS = 84  # top sets kept per exercise for its progress chart
 
 
 class TopSet(StrictModel):
@@ -197,31 +254,33 @@ class ExerciseProgress(StrictModel):
     assisted: bool  # an assisted machine: the "top" weight is the least assistance, and progress lowers it
     suggestion: Suggestion | None  # None for bodyweight-only exercises
     suggested_weight_kg: float | None
+    target_reps: str = "8–12"
+    last_effort: str | None = None
     history: list[TopSet]  # the top set of each of the last HISTORY_SESSIONS sessions, oldest first
 
 
-def suggest_load(top_kg: float, reps: list[int], assisted: bool = False) -> tuple[Suggestion, float] | None:
+def suggest_load(
+    top_kg: float, reps: list[int], assisted: bool = False, step: float | None = None,
+    high: int = TARGET_REPS, effort: str | None = None, low: int = 8,
+) -> tuple[Suggestion, float] | None:
     """Next session's weight from the last session's sets at the top weight. INCREASE means
     harder: more weight, or on an assisted machine less assistance; DECREASE means easier."""
     if top_kg <= 0:
         return None  # bodyweight, or no assistance left: progress by adding reps
-    if assisted:
-        if min(reps) >= TARGET_REPS:
-            return Suggestion.INCREASE, max(top_kg - ASSIST_STEP_KG, 0)
-        if min(reps) < LOW_REPS and min(reps) < reps[0]:
-            return Suggestion.DECREASE, math.ceil(top_kg * 1.1 / ASSIST_STEP_KG) * ASSIST_STEP_KG
-        return Suggestion.KEEP, top_kg
-    if min(reps) >= TARGET_REPS:
-        return Suggestion.INCREASE, top_kg + STEP_KG
-    lighter = math.floor(top_kg * 0.9 / STEP_KG) * STEP_KG
-    if min(reps) < LOW_REPS and min(reps) < reps[0] and 0 < lighter < top_kg:
-        return Suggestion.DECREASE, lighter
+    step = step or (ASSIST_STEP_KG if assisted else STEP_KG)
+    if min(reps) >= high and effort != "Max":
+        return Suggestion.INCREASE, round(max(top_kg - step, 0) if assisted else top_kg + step, 4)
+    if min(reps) < min(LOW_REPS, low) and min(reps) < reps[0]:
+        lighter = (math.ceil(top_kg * 1.1 / step) if assisted else math.floor(top_kg * 0.9 / step)) * step
+        if lighter > 0:
+            return Suggestion.DECREASE, round(lighter, 4)
     return Suggestion.KEEP, top_kg
 
 
 def exercise_key(name: str) -> str:
     """Names match case-insensitively, ignoring extra spaces."""
-    return " ".join(name.lower().split())
+    key = " ".join(name.lower().split())
+    return {"bench press": "barbell bench press", "lat pull down": "lat pulldown"}.get(key, key)
 
 
 def parse_log(text: str) -> list[Exercise]:
@@ -320,7 +379,7 @@ def summarize_splits(workouts: list[Workout]) -> dict[str, Split]:
     return splits
 
 
-def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
+def summarize_progress(workouts: list[Workout], profile: TrainingProfile | None = None) -> list[ExerciseProgress]:
     """Per exercise: sessions, last session's top weight and volume, the previous
     session's top weight, and the best top weight, over the workouts given."""
     newest_first = _newest_first(workouts)
@@ -328,8 +387,9 @@ def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
     for workout in newest_first:
         sets_by_key: dict[str, list[WorkoutSet]] = {}
         for exercise in workout.exercises:
-            if exercise.sets:  # cardio has no sets to progress
-                sets_by_key.setdefault(exercise_key(exercise.name), []).extend(exercise.sets)
+            working = [s for s in exercise.sets if s.kind != "warm-up"]
+            if working:
+                sets_by_key.setdefault(exercise_key(exercise.name), []).extend(working)
         for key, sets in sets_by_key.items():
             sessions.setdefault(key, []).append((workout, sets))
 
@@ -340,7 +400,16 @@ def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
         assisted = is_assisted(name)
         tops = [top_weight(name, [s.weight_kg for s in sets]) for _, sets in history]
         top_reps = [s.reps for s in last_sets if s.weight_kg == tops[0]]
-        suggestion, suggested = suggest_load(tops[0], top_reps, assisted) or (None, None)
+        pref = profile.lifts.get(key) if profile else None
+        effort = next((e.effort for e in last_workout.exercises if exercise_key(e.name) == key and e.effort), None)
+        low, high = profile.rep_range(key) if profile else (8, TARGET_REPS)
+        step = pref.step if pref else (ASSIST_STEP_KG if assisted else STEP_KG)
+        suggestion, suggested = suggest_load(tops[0], top_reps, assisted, step, high, effort, low) or (None, None)
+        target = f"{low}–{high}"
+        if not tops[0]:
+            target = f"{max(top_reps) + 1}+"
+        elif suggestion == Suggestion.KEEP and max(top_reps) < high and min(top_reps) >= low:
+            target = f"{max(top_reps) + 1}+"
         summaries.append(
             ExerciseProgress(
                 name=name,
@@ -354,6 +423,8 @@ def summarize_progress(workouts: list[Workout]) -> list[ExerciseProgress]:
                 assisted=assisted,
                 suggestion=suggestion,
                 suggested_weight_kg=suggested,
+                target_reps=target,
+                last_effort=effort,
                 history=[
                     TopSet(performed_on=w.performed_on, weight_kg=top, reps=max(s.reps for s in sets if s.weight_kg == top))
                     for (w, sets), top in reversed(list(zip(history, tops, strict=True))[:HISTORY_SESSIONS])

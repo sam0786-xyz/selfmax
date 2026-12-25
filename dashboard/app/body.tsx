@@ -4,162 +4,235 @@ import { useCallback, useEffect, useState } from "react";
 
 import { CalendarGrid, LineChart } from "./charts";
 import { CheckInCard } from "./checkins";
+import { Training, TrainingWeek, WorkoutHero, ProfileEditor, preferredPlan, shortPlan } from "./training";
 import { hasDraft, openForEditing, WorkoutForm } from "./workout-form";
 import {
-  CatalogueEntry,
+  defaults,
   DayPlan,
-  errorOf,
   ExerciseProgress,
   formatSets,
   kgText,
   loadHint,
   longDay,
   shortDay,
-  Split,
+  today,
   splitLabel,
   WeeklySets,
   Workout,
   WorkoutSummary,
 } from "./workouts";
 
-type Data =
-  | { state: "loading" }
-  | {
-      state: "ready";
-      workouts: Workout[];
-      splits: Record<string, Split>;
-      progress: ExerciseProgress[];
-      catalogue: CatalogueEntry[];
-      plan: DayPlan;
-      weekly: WeeklySets;
-    }
-  | { state: "unavailable"; requestId?: string };
+type View = "plan" | "progress" | "history" | "measurements" | "settings";
 
-async function loadBody(): Promise<Data> {
-  try {
-    const responses = await Promise.all(
-      [
-        "/v1/body/workouts?limit=120",
-        "/v1/body/splits",
-        "/v1/body/workouts/progress",
-        "/v1/body/exercises",
-        "/v1/body/plan",
-        "/v1/body/workouts/weekly-sets",
-      ].map((url) => fetch(url, { credentials: "same-origin" })),
-    );
-    const failed = responses.find((response) => !response.ok);
-    if (failed) return { state: "unavailable", requestId: (await errorOf(failed)).request_id };
-    const [workouts, splits, progress, catalogue, plan, weekly] = await Promise.all(responses.map((response) => response.json()));
-    return { state: "ready", workouts, splits, progress, catalogue, plan, weekly };
-  } catch {
-    return { state: "unavailable" };
-  }
-}
-
-// The Body tab. While a workout is open it is the only thing on the page.
-export function BodyCard() {
-  const [data, setData] = useState<Data>({ state: "loading" });
-  const [form, setForm] = useState<{ plan: DayPlan | null; count: number }>({ plan: null, count: 0 }); // count remounts the form
+export function BodyCard({ route }: { route: string }) {
+  const [data, setData] = useState<Training | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [form, setForm] = useState<{ plan: DayPlan | null; count: number }>({ plan: null, count: 0 });
   const [focus, setFocus] = useState(hasDraft);
-  const [finished, setFinished] = useState<string | null>(null); // the workout to sum up
-  const refresh = useCallback(() => loadBody().then(setData), []);
-
+  const [finished, setFinished] = useState<string | null>(null);
+  const [shortChoice, setShort] = useState<boolean | null>(null);
+  const [error, setError] = useState("");
+  const views: View[] = ["plan", "progress", "history", "measurements", "settings"];
+  const [section, historyDate] = route.split("/");
+  const view = views.find((v) => v === section) ?? "plan";
+  const refresh = useCallback(async () => {
+    setFailed(false);
+    try {
+      const res = await fetch("/v1/body/training");
+      if (!res.ok) throw new Error();
+      setData(await res.json());
+    } catch {
+      setFailed(true);
+    }
+  }, []);
   useEffect(() => {
     refresh();
   }, [refresh]);
-
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [focus]);
 
+  useEffect(() => {
+    if (route === "start" && data) {
+      if (!hasDraft() && !data.plan.done && !data.plan.rest && data.plan.exercises.length) {
+        setForm((f) => ({ plan: preferredPlan(data), count: f.count + 1 }));
+        setFocus(true);
+      }
+      window.history.replaceState(null, "", "#body");
+    }
+  }, [route, data?.plan.date]);
+
   async function remove(workout: Workout) {
     if (!window.confirm(`Delete the workout from ${workout.performed_on}?`)) return;
-    await fetch(`/v1/body/workouts/${workout.id}`, { method: "DELETE", credentials: "same-origin" });
+    const res = await fetch(`/v1/body/workouts/${workout.id}`, { method: "DELETE" }).catch(() => null);
+    if (!res?.ok) return setError("Could not delete this workout. Try again.");
+    setError("");
     refresh();
   }
-
-  const reopen = (plan: DayPlan | null) => setForm((f) => ({ plan, count: f.count + 1 }));
-
-  function start(plan: DayPlan) {
+  function reopen(plan: DayPlan | null) {
     setFinished(null);
-    reopen(plan);
+    setForm((f) => ({ plan, count: f.count + 1 }));
+    setFocus(true);
   }
-
-  function edit(workout: Workout) {
-    setFinished(null);
-    openForEditing(workout);
-    reopen(null);
-  }
-
   function closed(id: string | null) {
+    setFocus(false);
     setFinished(id);
-    reopen(null);
+    setForm((f) => ({ plan: null, count: f.count + 1 }));
     refresh();
   }
+  const plan = data?.plan;
+  const limited = !!data && data.plan.minutes > data.profile.minutes;
+  const budget = limited ? data.profile.minutes : 30;
+  const short = shortChoice ?? limited;
+  const current = plan && short && plan.minutes > budget ? shortPlan(plan, budget) : plan;
+  const selected = current?.exercises.map((e) => e.name) ?? [];
+  const omitted = plan?.exercises.filter((e) => !selected.includes(e.name)) ?? [];
+  const result = data?.workouts.find((w) => w.id === finished);
 
   return (
     <>
-      {!focus && finished && <FinishedCard key={finished} id={finished} close={() => setFinished(null)} />}
-      {!focus && data.state === "ready" && <PlanCard plan={data.plan} start={start} />}
-      <section className={`card${focus ? " wide" : ""}`}>
-        {!focus && <h2>Workouts</h2>}
-        {data.state === "loading" && <p className="muted">Loading…</p>}
-        {data.state === "unavailable" && (
-          <>
-            <p className="muted">Workouts are unavailable right now.{focus && " Your open workout is safe on this phone."}</p>
-            <button type="button" className="secondary" onClick={refresh}>
-              Try again
-            </button>
-            {data.requestId && <p className="muted small">Request ID: {data.requestId}</p>}
-          </>
-        )}
-        {data.state === "ready" && (
-          <>
-            <WorkoutForm
-              key={form.count}
-              preset={form.plan}
-              splits={data.splits}
-              catalogue={data.catalogue}
-              progress={data.progress}
-              workouts={data.workouts}
-              onFocus={setFocus}
-              onClosed={closed}
-            />
-            {!focus && data.workouts.length > 0 && (
-              <details>
-                <summary>History</summary>
-                {data.workouts.map((workout) => (
-                  <div key={workout.id} className="workout">
-                    <div className="workout-head">
-                      <strong>
-                        {workout.performed_on} · {splitLabel(workout.body_parts)}
-                      </strong>
-                      <span className="links">
-                        <button type="button" className="link quiet" onClick={() => edit(workout)}>
-                          Edit
-                        </button>
-                        <button type="button" className="link" onClick={() => remove(workout)}>
-                          Delete
-                        </button>
-                      </span>
-                    </div>
-                    {workout.exercises.map((exercise, index) => (
-                      <div key={index} className="small">
-                        {exercise.name}: {formatSets(exercise)}
-                      </div>
-                    ))}
-                    {workout.notes && <div className="muted small">{workout.notes}</div>}
+      {!focus && (
+        <div className="chips wide section-tabs">
+          {views.map((v) => (
+            <a key={v} className={view === v ? "selected" : ""} href={`#body/${v}`}>
+              {v === "measurements" ? "Check-in" : v[0].toUpperCase() + v.slice(1)}
+            </a>
+          ))}
+        </div>
+      )}
+      {failed && (
+        <div className="notice wide">
+          <span>{focus ? "Offline · Continue with your local draft" : "Training data unavailable"}</span>
+          <button type="button" className="link" onClick={refresh}>
+            Retry
+          </button>
+        </div>
+      )}
+      {!data && !failed && !focus && <p>Loading training…</p>}
+      {!focus && finished && <FinishedCard key={finished} id={finished} workout={result} close={() => setFinished(null)} />}
+      {!focus && view === "plan" && current && data && (
+        <>
+          <div className="stack">
+            <WorkoutHero plan={current} start={() => reopen(current)} />
+            {!current.rest && !current.done && (
+              <>
+                {plan && plan.minutes > budget && (
+                  <div className="chips">
+                    <button className={`chip ${short ? "" : "on"}`} onClick={() => setShort(false)}>
+                      Full session
+                    </button>
+                    <button className={`chip ${short ? "on" : ""}`} onClick={() => setShort(true)}>
+                      Short session
+                    </button>
                   </div>
-                ))}
-              </details>
+                )}
+                {omitted.length > 0 && <p className="small muted">Left out today · {omitted.map((e) => e.name).join(", ")}</p>}
+                <PlanCard plan={current} />
+              </>
             )}
-          </>
-        )}
-      </section>
-      {!focus && data.state === "ready" && data.workouts.length > 0 && <WeeklySetsCard weekly={data.weekly} />}
-      {!focus && data.state === "ready" && data.progress.length > 0 && <StrengthCard progress={data.progress} />}
-      {!focus && data.state === "ready" && data.workouts.length > 0 && <TrainingCalendar workouts={data.workouts} />}
-      {!focus && <CheckInCard />}
+          </div>
+          <div className="stack">
+            <TrainingWeek data={data} />
+            {data.drafts.map((w) => (
+              <div className="card" key={w.id}>
+                <h3>Unfinished · {splitLabel(w.body_parts)}</h3>
+                <p className="small">
+                  {w.performed_on} · {w.exercises.length} exercises saved
+                </p>
+                <button
+                  onClick={() => {
+                    openForEditing(w);
+                    reopen(null);
+                  }}
+                >
+                  Recover saved sets
+                </button>
+                <button className="link" onClick={() => remove(w)}>
+                  Discard
+                </button>
+              </div>
+            ))}
+            <a className="text-link" href="#body/measurements">
+              Weekly body check-in ›
+            </a>
+          </div>
+        </>
+      )}
+      {(focus || view === "plan") && (data || focus || failed) && (
+        <section className={`card ${focus ? "wide live-session" : ""}`}>
+          {!focus && <h2>Log another workout</h2>}
+          <WorkoutForm
+            key={form.count}
+            preset={form.plan}
+            splits={data?.splits ?? {}}
+            profile={data?.profile ?? defaults}
+            catalogue={data?.catalogue ?? []}
+            progress={data?.progress ?? []}
+            workouts={data?.workouts ?? []}
+            onFocus={setFocus}
+            onClosed={closed}
+          />
+        </section>
+      )}
+      {!focus && view === "history" && data && (
+        <section className="card wide">
+          <h2>Workout history</h2>
+          {error && <p className="error">{error}</p>}
+          {!data.workouts.length && <p>No finished workouts yet.</p>}
+          {historyDate && (
+            <a className="text-link" href="#body/history">
+              Show all workouts
+            </a>
+          )}
+          {data.workouts
+            .filter((w) => !historyDate || w.performed_on === historyDate)
+            .map((w) => (
+              <details key={w.id} open={!!historyDate}>
+                <summary>
+                  {shortDay(w.performed_on)} · {splitLabel(w.body_parts)}
+                </summary>
+                {w.exercises.map((e, i) => (
+                  <p key={i} className="small">
+                    {e.name} · {formatSets(e)} {e.effort}
+                  </p>
+                ))}
+                {w.notes && <p className="small muted">{w.notes}</p>}
+                <div className="links">
+                  <button
+                    className="link"
+                    onClick={() => {
+                      setFinished(w.id);
+                      window.scrollTo(0, 0);
+                    }}
+                  >
+                    Summary
+                  </button>
+                  <button
+                    className="link"
+                    onClick={() => {
+                      openForEditing(w);
+                      reopen(null);
+                    }}
+                  >
+                    Edit
+                  </button>
+                  <button className="link" onClick={() => remove(w)}>
+                    Delete
+                  </button>
+                </div>
+              </details>
+            ))}
+        </section>
+      )}
+      {!focus && view === "progress" && data && (
+        <>
+          <StrengthCard progress={data.progress} />
+          <WeeklySetsCard weekly={data.weekly} />
+          <TrainingCalendar workouts={data.workouts} />
+        </>
+      )}
+      {!focus && view === "measurements" && <CheckInCard />}
+      {!focus && view === "settings" && data && <ProfileEditor data={data} refresh={refresh} />}
     </>
   );
 }
@@ -169,17 +242,23 @@ const setText = (set: { weight_kg: number; reps: number }, assisted: boolean) =>
   set.weight_kg === 0 ? `${set.reps} reps` : `${kgText(set.weight_kg, assisted)} × ${set.reps}`;
 
 // After Finish: what you lifted, new bests, and what to beat next time.
-function FinishedCard({ id, close }: { id: string; close: () => void }) {
+function FinishedCard({ id, workout, close }: { id: string; workout?: Workout; close: () => void }) {
+  const [failed, setFailed] = useState(false);
   const [summary, setSummary] = useState<WorkoutSummary | null>(null);
   useEffect(() => {
-    fetch(`/v1/body/workouts/${id}/summary`, { credentials: "same-origin" })
+    fetch(`/v1/body/training/${id}/summary`, { credentials: "same-origin" })
       .then((response) => (response.ok ? response.json() : null))
-      .then(setSummary)
-      .catch(() => {});
+      .then((data) => {
+        setSummary(data);
+        setFailed(!data);
+      })
+      .catch(() => setFailed(true));
   }, [id]);
 
   const s = summary;
-  const change = s?.previous_volume_kg && s.volume_kg ? Math.round((s.volume_kg / s.previous_volume_kg - 1) * 100) : null;
+  const partial = s && !!workout?.session.planned_sets && s.sets < workout.session.planned_sets;
+  const change =
+    !partial && !workout?.session.short && s?.previous_volume_kg && s.volume_kg ? Math.round((s.volume_kg / s.previous_volume_kg - 1) * 100) : null;
   return (
     <section className="card">
       <div className="section-head">
@@ -188,6 +267,16 @@ function FinishedCard({ id, close }: { id: string; close: () => void }) {
           Close
         </button>
       </div>
+      {failed && <p className="error">Summary unavailable. Reopen from History to retry.</p>}
+      {workout && (
+        <p className="small muted">
+          {workout.performed_on}
+          {workout.session.duration_seconds > 0 && ` · ${Math.ceil(workout.session.duration_seconds / 60)} min`}
+          {workout.session.planned_sets > 0 && ` · ${s?.sets ?? "…"} of ${workout.session.planned_sets} planned sets`}
+          {workout.session.energy && ` · ${workout.session.energy} energy`}
+        </p>
+      )}
+      {partial && s && <p className="small">Partial workout · skipped sets are excluded from your totals.</p>}
       {s && (
         <>
           <span className="label">{s.label}</span>
@@ -213,7 +302,7 @@ function FinishedCard({ id, close }: { id: string; close: () => void }) {
           )}
           {s.bests.length > 0 && (
             <>
-              <h3>New bests</h3>
+              <h3>New bests · recent 200 sessions</h3>
               <ul className="rows small">
                 {s.bests.map((b) => (
                   <li key={b.name}>
@@ -245,42 +334,33 @@ function FinishedCard({ id, close }: { id: string; close: () => void }) {
   );
 }
 
-// Sets per muscle over the last 7 days, with a mark where the useful range starts.
 function WeeklySetsCard({ weekly }: { weekly: WeeklySets }) {
-  const top = Math.max(weekly.high, ...weekly.muscles.map((m) => m.sets));
-  const low = weekly.muscles.filter((m) => m.sets < weekly.low);
+  const top = Math.max(1, ...weekly.muscles.flatMap((m) => [m.sets, m.target]));
   return (
     <section className="card">
-      <h2>Weekly sets</h2>
-      <p className="readout">
-        {low.length === 0 ? `Every muscle got ${weekly.low} sets or more` : `${weekly.muscles.length - low.length} of ${weekly.muscles.length} muscles at ${weekly.low} sets or more`}
-      </p>
+      <h2>Weekly working sets</h2>
+      <p className="small muted">Last seven days against your full routine. Warm-ups are excluded. Older unlabelled sets count as working sets.</p>
       <ul className="muscle-sets small tabular">
         {weekly.muscles.map((m) => (
           <li key={m.muscle}>
             <span>{m.muscle}</span>
             <span className="track" aria-hidden="true">
-              {m.sets > 0 && <i style={{ width: `${(m.sets / top) * 100}%` }} />}
-              <b style={{ left: `${(weekly.low / top) * 100}%` }} />
+              <i style={{ width: `${(m.sets / top) * 100}%` }} />
+              {m.target > 0 && <b style={{ left: `${(m.target / top) * 100}%` }} />}
             </span>
             <span>
-              {m.sets}
-              {m.sets < weekly.low && <span className="muted"> · {weekly.low - m.sets} short</span>}
+              {m.sets} / {m.target || "—"}
             </span>
           </li>
         ))}
       </ul>
-      <p className="muted small">
-        Last 7 days. The line marks {weekly.low} sets; {weekly.low}–{weekly.high} a week suits most people for growth. Only direct sets count:
-        presses also work triceps, and rows and pull-downs biceps.
-        {weekly.uncounted > 0 && ` ${weekly.uncounted} sets of core, glutes or your own exercises are not shown.`}
-      </p>
+      {weekly.uncounted > 0 && <p className="small muted">{weekly.uncounted} sets without a muscle assignment.</p>}
     </section>
   );
 }
 
 // Today's split from the weekly routine, with what to do and at what weight.
-function PlanCard({ plan, start }: { plan: DayPlan; start: (plan: DayPlan) => void }) {
+function PlanCard({ plan }: { plan: DayPlan }) {
   const weekday = new Date(`${plan.date}T00:00:00`).toLocaleDateString("en-IN", { weekday: "long" });
   return (
     <section className="card">
@@ -305,7 +385,13 @@ function PlanCard({ plan, start }: { plan: DayPlan; start: (plan: DayPlan) => vo
                 {e.sets.map((set, i) => (
                   <li key={i} className={set.kind === "top" ? "top" : undefined}>
                     <span className="muted">{set.kind === "build-up" ? `Set ${i + 1}` : set.kind === "top" ? "Top" : "Back-off"}</span>{" "}
-                    {set.weight_kg === null ? "" : set.weight_kg === 0 ? (e.assisted ? "no assistance × " : "bodyweight × ") : `${kgText(set.weight_kg, e.assisted)} × `}
+                    {set.weight_kg === null
+                      ? ""
+                      : set.weight_kg === 0
+                        ? e.assisted
+                          ? "no assistance × "
+                          : "bodyweight × "
+                        : `${kgText(set.weight_kg, e.assisted)} × `}
                     {set.reps}
                   </li>
                 ))}
@@ -315,15 +401,10 @@ function PlanCard({ plan, start }: { plan: DayPlan; start: (plan: DayPlan) => vo
           ))}
         </ul>
       )}
-      {!plan.rest && !plan.done && (
-        <button type="button" onClick={() => start(plan)}>
-          Start this workout
-        </button>
-      )}
       {!plan.rest && (
         <p className="muted small">
-          Build-up sets: stop 2–3 reps short of failure. Top set: 0–1 short, with clean form. Back-off: as many clean reps as you can. Rest
-          2–3 minutes after big lifts, 1–2 for arms and raises. Weights follow your own last sessions.
+          Build-up sets: stop 2–3 reps short of failure. Top set: 0–1 short, with clean form. Back-off: as many clean reps as you can. Rest 2–3
+          minutes after big lifts, 1–2 for arms and raises. Weights follow your own last sessions.
         </p>
       )}
     </section>
@@ -341,17 +422,30 @@ function trend(p: ExerciseProgress): string {
   if (kg > 0) return `Up ${kg} kg ${since}`;
   if (kg < 0) return `Down ${-kg} kg ${since}`;
   if (last.reps > first.reps) return `Same weight, ${last.reps - first.reps} more reps ${since}`;
-  return `Same weight ${since}`;
+  if (last.reps < first.reps) return `Same weight, ${first.reps - last.reps} fewer reps ${since}`;
+  return `Same weight and reps ${since}`;
 }
 
 // Top weight per session for one exercise at a time, then every exercise as a list.
 function StrengthCard({ progress }: { progress: ExerciseProgress[] }) {
-  const charted = progress.filter((p) => p.history.length >= 2 && p.last_top_weight_kg > 0);
+  const [weeks, setWeeks] = useState(8);
+  const since = new Date(today() + "T12:00:00Z");
+  since.setUTCDate(since.getUTCDate() - weeks * 7 + 1);
+  const charted = progress
+    .map((p) => ({ ...p, history: p.history.filter((h) => h.performed_on >= since.toISOString().slice(0, 10)) }))
+    .filter((p) => p.history.length >= 2);
   const [name, setName] = useState("");
   const chosen = charted.find((p) => p.name === name) ?? charted[0];
   return (
     <section className="card">
       <h2>Strength</h2>
+      <div className="chips">
+        {[4, 8, 12].map((n) => (
+          <button key={n} type="button" className={`chip ${weeks === n ? "on" : ""}`} onClick={() => setWeeks(n)}>
+            {n} weeks
+          </button>
+        ))}
+      </div>
       {chosen ? (
         <>
           <select aria-label="Exercise to chart" value={chosen.name} onChange={(e) => setName(e.target.value)}>
@@ -360,20 +454,27 @@ function StrengthCard({ progress }: { progress: ExerciseProgress[] }) {
             ))}
           </select>
           <LineChart
-            label={`${chosen.name}: ${chosen.assisted ? "assistance on the best set (lower is stronger)" : "top weight"} per session`}
+            label={`${chosen.name}: ${chosen.assisted ? "assistance on the best set (lower is stronger)" : chosen.history.every((t) => t.weight_kg === 0) ? "reps" : "top weight"} per session`}
             summary={trend(chosen)}
-            points={chosen.history.map((h) => ({ value: h.weight_kg, readout: `${longDay(h.performed_on)} · ${kgText(h.weight_kg, chosen.assisted)} × ${h.reps}` }))}
+            points={chosen.history.map((h) => ({
+              value: chosen.history.every((t) => t.weight_kg === 0) ? h.reps : h.weight_kg,
+              readout: `${longDay(h.performed_on)} · ${kgText(h.weight_kg, chosen.assisted)} × ${h.reps}`,
+            }))}
             start={shortDay(chosen.history[0].performed_on)}
             end={shortDay(chosen.history[chosen.history.length - 1].performed_on)}
-            table={{ head: ["Session", "Top set"], rows: chosen.history.map((h) => [longDay(h.performed_on), `${kgText(h.weight_kg, chosen.assisted)} × ${h.reps}`]) }}
+            table={{
+              head: ["Session", "Top set"],
+              rows: chosen.history.map((h) => [longDay(h.performed_on), `${kgText(h.weight_kg, chosen.assisted)} × ${h.reps}`]),
+            }}
           />
           <p className="small muted">{loadHint(chosen)}</p>
         </>
       ) : (
-        <p className="muted small">Log a weighted exercise in two sessions to see its line here.</p>
+        <p className="muted small">Log an exercise in two sessions in this period to see its line here.</p>
       )}
       <details>
         <summary>All exercises</summary>
+        <p className="small muted">Bests use the latest 200 workout records. Charts show up to 84 sessions in the selected period.</p>
         <ul className="rows">
           {progress.map((p) => (
             <li key={p.name}>
@@ -383,7 +484,10 @@ function StrengthCard({ progress }: { progress: ExerciseProgress[] }) {
                 {p.previous_top_weight_kg !== null && p.last_top_weight_kg !== p.previous_top_weight_kg && (
                   <span className="muted"> (was {p.previous_top_weight_kg})</span>
                 )}
-                <span className="muted small"> · best {p.best_top_weight_kg} · {p.sessions}×</span>
+                <span className="muted small">
+                  {" "}
+                  · best {p.best_top_weight_kg} · {p.sessions}×
+                </span>
                 {p.suggestion && p.suggestion !== "keep" && <span className="small accent"> · next {p.suggested_weight_kg} kg</span>}
               </span>
             </li>

@@ -154,7 +154,7 @@ type CardKey = "idfc" | "icici";
 type Emi = { name: string; amount: number; months: number; booked_on: string };
 type CardSettings = { key: CardKey; name: string; limit: number; statement_day: number; due_day: number | null; emis: Emi[] };
 type EmiStatus = { name: string; months: number; billed: number; installment: number };
-type CardView = { card: CardSettings; emis: EmiStatus[]; emis_monthly: number; emis_unbilled: number };
+type CardView = { statement_on: string; due_on: string | null; collection: number; card: CardSettings; emis: EmiStatus[]; emis_monthly: number; emis_unbilled: number };
 type EmiDraft = { name: string; amount: string; months: string; booked_on: string };
 
 const CARD_KEYS: { key: CardKey; label: string }[] = [
@@ -178,6 +178,17 @@ export function CreditCards({ alerts }: { alerts: CardAlerts[] }) {
   if (views === "error") return <p className="muted small">Card settings are unavailable right now.</p>;
   return (
     <>
+      {views.length > 0 && <div className="stack">
+        <h3>Payment calendar</h3>
+        {[...views].sort((a,b) => (a.due_on || "z").localeCompare(b.due_on || "z")).map((v) => {
+          const payment = alerts.find((a) => a.key === v.card.key)?.last_payment_on;
+          return <div className="workout" key={v.card.key}>
+            <div className="section-head"><strong>{v.card.name}</strong><span>{v.due_on ? "Due " + shortDate(v.due_on) : "No due date"}</span></div>
+            <p className="small muted">Statement {shortDate(v.statement_on)}{v.collection > 0 ? " · EMI collection ₹" + v.collection.toLocaleString("en-IN") : ""}</p>
+            {payment && <p className="small muted">Last payment alert {shortDate(payment)}</p>}
+          </div>;
+        })}
+      </div>}
       {CARD_KEYS.map(({ key, label }) => (
         <CreditCard
           key={key}

@@ -7,7 +7,7 @@ import { BarChart } from "./charts";
 // Mirror MealItem, MealDraft, Meal and DayTotals in app/body/meals.py.
 type MealItem = { name: string; portion: string; calories_kcal: number; protein_g: number; carbs_g: number; fat_g: number };
 type MealDraft = { description: string; items: MealItem[]; model: string; questions: string[] };
-type Meal = { id: string; eaten_on: string; description: string; items: MealItem[]; provenance: string };
+type Meal = { id: string; model: string | null; eaten_on: string; description: string; items: MealItem[]; provenance: string };
 type DayTotals = { eaten_on: string; meals: number; calories_kcal: number; protein_g: number; carbs_g: number; fat_g: number };
 type Targets = { calories_kcal: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null };
 
@@ -188,6 +188,22 @@ function Fortnight({ days, targets }: { days: DayTotals[]; targets: Targets }) {
 
 export function MealsCard() {
   const [data, setData] = useState<Data>({ state: "loading" });
+  const [source, setSource] = useState<{meal: Meal; edit: boolean} | null>(null);
+  const [favourites, setFavourites] = useState<Meal[]>([]);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    try { setFavourites(JSON.parse(localStorage.getItem("selfmax.foods") || "[]")); }
+    catch { setMessage("Saved foods are unavailable on this device."); }
+  }, []);
+  function star(meal: Meal) {
+    const next = favourites.some((f) => f.id === meal.id) ? favourites.filter((f) => f.id !== meal.id) : [meal,...favourites];
+    try { localStorage.setItem("selfmax.foods", JSON.stringify(next)); setFavourites(next); }
+    catch { setMessage("Could not save this favourite on your device."); }
+  }
+  function open(meal: Meal, edit: boolean) {
+    setSource({meal, edit});
+    requestAnimationFrame(() => document.getElementById("meal-editor")?.scrollIntoView({block:"start"}));
+  }
   const refresh = useCallback(() => loadMeals().then(setData), []);
 
   useEffect(() => {
@@ -249,7 +265,17 @@ export function MealsCard() {
           ) : (
             <p className="muted">Nothing logged today.</p>
           )}
-          <MealForm onSaved={refresh} />
+          {!source && <details open={favourites.length > 0}>
+            <summary>My foods · {favourites.length} favourites</summary>
+            <p className="muted small">Favourites are copies kept on this device. Reuse a portion without another estimate.</p>
+            {favourites.map((f) => <div className="section-head" key={f.id}>
+              <button className="link" onClick={() => open(f,false)}>{f.description}</button>
+              <button className="link quiet" onClick={() => star(f)}>Unpin</button></div>)}
+            <div className="chips">{data.meals.slice(0,4).map((m) => <button key={m.id} className="chip" onClick={() => open(m,false)}>Repeat {m.description}</button>)}</div>
+          </details>}
+          {message && <p className="error">{message}</p>}
+          <div id="meal-editor"><MealForm key={source ? source.meal.id + source.edit : "new"} source={source}
+            cancel={() => setSource(null)} onSaved={() => {setSource(null); refresh();}} /></div>
           {data.days.length > 1 && <Fortnight days={data.days} targets={data.targets} />}
           <TargetsForm targets={data.targets} onSaved={refresh} />
           {data.meals.length > 0 && (
@@ -266,6 +292,11 @@ export function MealsCard() {
                     </button>
                   </div>
                   <div className="small">{meal.description}</div>
+                  <div className="links">
+                    <button className="link" onClick={() => open(meal,true)}>Edit</button>
+                    <button className="link" onClick={() => open(meal,false)}>Repeat</button>
+                    <button className="link" onClick={() => star(meal)}>{favourites.some((f) => f.id === meal.id) ? "Unpin" : "Favourite"}</button>
+                  </div>
                   <div className="muted small">{meal.items.map((item) => `${item.name}: ${item.portion}`).join(" · ")}</div>
                 </div>
               ))}
@@ -277,10 +308,13 @@ export function MealsCard() {
   );
 }
 
-function MealForm({ onSaved }: { onSaved: () => void }) {
+function MealForm({ onSaved, source, cancel }: { onSaved: () => void; cancel: () => void; source: {meal: Meal; edit: boolean} | null }) {
   const [description, setDescription] = useState("");
-  const [editing, setEditing] = useState<Editing | null>(null);
-  const [eatenOn, setEatenOn] = useState(today);
+  const [editing, setEditing] = useState<Editing | null>(() => source ? {
+    description: source.meal.description, model: source.meal.model, items: source.meal.items.map(editable),
+    checked: source.meal.items, fromPhoto:false, questions:[], answers:[],
+  } : null);
+  const [eatenOn, setEatenOn] = useState(source?.edit ? source.meal.eaten_on : today());
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -377,8 +411,8 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
         carbs_g: Number(item.carbs_g),
         fat_g: Number(item.fat_g),
       }));
-      const response = await fetch("/v1/body/meals", {
-        method: "POST",
+      const response = await fetch(source?.edit ? "/v1/body/meals/" + source.meal.id : "/v1/body/meals", {
+        method: source?.edit ? "PUT" : "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ eaten_on: eatenOn, description: editing.description.trim(), items, model: editing.model }),
@@ -438,6 +472,7 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
 
   return (
     <form className="stack" onSubmit={save}>
+      {source && <h3>{source.edit ? "Edit meal" : "Repeat meal"}</h3>}
       <input
         aria-label="Meal"
         placeholder="Meal"
@@ -516,7 +551,7 @@ function MealForm({ onSaved }: { onSaved: () => void }) {
       <button type="submit" className={changedCount > 0 || answered > 0 ? "secondary" : undefined} disabled={busy}>
         {busy ? "Saving…" : changedCount > 0 && editing.model ? "Save without rechecking" : "Save meal"}
       </button>
-      <button type="button" className="link quiet" onClick={() => setEditing(null)}>
+      <button type="button" className="link quiet" onClick={() => { setEditing(null); cancel(); }}>
         Discard
       </button>
       {error && <p className="error">{error}</p>}

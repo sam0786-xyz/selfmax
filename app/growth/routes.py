@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 
 from app.growth import goals as growth
 from app.growth.goals import (
+    FocusSession,
     Goal,
     GoalIn,
     GoalPatch,
@@ -81,6 +82,18 @@ def update_goal(body: GoalPatch, goal_id: str = Path(pattern=RECORD_ID), store: 
     if "title" in changes:
         changes["title"] = changes["title"].strip()
     goal = goal.model_copy(update=changes)
+    store.put(goal)
+    return goal
+
+
+@router.post("/goals/{goal_id}/sessions")
+def add_session(body: FocusSession, goal_id: str = Path(pattern=RECORD_ID), store: GoalStore = Depends(get_goal_store)) -> Goal:
+    goal = _goal_or_404(store, goal_id)
+    if body.day > _now().astimezone(config.LOCAL_TZ).date() or len(goal.sessions) >= 1000:
+        raise HTTPException(status_code=422, detail="Invalid session date or session limit reached.")
+    if body.milestone_id and not any(m.id == body.milestone_id for m in goal.milestones):
+        raise HTTPException(status_code=422, detail="Choose a milestone from this goal.")
+    goal.sessions.append(body)
     store.put(goal)
     return goal
 

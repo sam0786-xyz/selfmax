@@ -69,3 +69,11 @@ def test_fonts_have_a_font_type(monkeypatch):
     assert mimetypes.guess_type("font.woff2")[0] is None
     main.register_static_types()
     assert mimetypes.guess_type("font.woff2")[0] == "font/woff2"
+
+
+def test_sign_out_clears_browser_session(client):
+    assert client.get("/auth/session").status_code == 401
+    assert client.post("/auth/session", json={"token": TOKEN}).status_code == 204
+    assert client.get("/auth/session").status_code == 204
+    assert client.delete("/auth/session").status_code == 204
+    assert client.get("/auth/session").status_code == 401

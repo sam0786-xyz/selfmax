@@ -27,12 +27,11 @@ from typing import Literal
 from app.body.exercises import CATALOGUE
 from app.body.workouts import (
     ASSIST_STEP_KG,
-    LOW_REPS,
     STEP_KG,
-    TARGET_REPS,
     BodyPart,
     ExerciseProgress,
     Suggestion,
+    TrainingProfile,
     Workout,
     canonical_parts,
     exercise_key,
@@ -90,7 +89,6 @@ SLOTS: dict[BodyPart, list[tuple[str, list[str]]]] = {
     ],
 }
 DEFAULT_SETS = 3
-TOP_REPS = f"8–{TARGET_REPS}"  # the top set's range: add weight once it reaches the top
 BUILD_UP = {1: [(0.9, "10")], 2: [(0.8, "12"), (0.9, "10")]}  # share of the top weight, and reps
 BACK_OFF = (0.85, "10–15")
 FADE_REPS = 3  # reps lost across sets at the top weight that count as fading
@@ -114,6 +112,8 @@ class PlannedExercise(StrictModel):
     weight_kg: float | None  # the top set's weight; None when new to you
     sets: list[PlannedSet]
     note: str
+    alternatives: list[str] = []
+    seconds: int = 0
 
 
 class DayPlan(StrictModel):
@@ -124,6 +124,7 @@ class DayPlan(StrictModel):
     done: bool  # a workout of these parts is already logged for the day
     notes: list[str]  # recovery and other things to know before starting
     exercises: list[PlannedExercise]
+    minutes: int = 0
 
 
 def _stalled(p: ExerciseProgress) -> bool:
@@ -133,58 +134,64 @@ def _stalled(p: ExerciseProgress) -> bool:
     return len({t.weight_kg for t in last}) == 1 and last[-1].reps <= last[0].reps
 
 
-def _faded(p: ExerciseProgress | None) -> bool:
-    """The top set fell under 8 reps, or lost FADE_REPS reps across sets: time for a back-off set."""
+def _faded(p: ExerciseProgress | None, low: int) -> bool:
+    """The top set fell below the target range, or lost FADE_REPS reps across sets: time for a back-off set."""
     if p is None or p.last_top_weight_kg <= 0 or not p.last_top_reps:
         return False
     reps = p.last_top_reps
-    return min(reps) < LOW_REPS + 2 or reps[0] - min(reps) >= FADE_REPS
+    return min(reps) < low or reps[0] - min(reps) >= FADE_REPS
 
 
 def _kg(weight: float, assisted: bool) -> str:
     return f"{weight:g} kg{' assistance' if assisted else ''}"
 
 
-def _load(p: ExerciseProgress | None) -> tuple[float | None, str]:
+def _load(p: ExerciseProgress | None, low: int, high: int) -> tuple[float | None, str]:
     """The top set's weight for next session, and why."""
     if p is None:
-        return None, f"New: pick a top-set weight you can lift {TOP_REPS} times with good form, and build up to it."
+        return None, f"New: pick a top-set weight you can lift {low}–{high} times with good form, and build up to it."
     a = p.assisted
     last = f"Last {p.last_performed_on:%d %b}: {_kg(p.last_top_weight_kg, a)} × {', '.join(map(str, p.last_top_reps))}."
     if p.suggestion is None:
         return 0, f"{last} {'No assistance left' if a else 'Bodyweight'}: aim for more reps than last time."
     w = _kg(p.suggested_weight_kg, a)
+    if p.suggestion == Suggestion.KEEP and p.last_effort == "Max":
+        return p.suggested_weight_kg, f"{last} Last session was at maximum effort. Repeat {w}."
     if p.suggestion == Suggestion.INCREASE:
-        return p.suggested_weight_kg, f"{last} Your top set reached {TARGET_REPS}: {'drop' if a else 'go up'} to {w}."
+        return p.suggested_weight_kg, f"{last} Your top set reached {high}: {'drop' if a else 'go up'} to {w}."
     if p.suggestion == Suggestion.DECREASE:
         return p.suggested_weight_kg, f"{last} {'Too hard' if a else 'Too heavy'} for now: use {w} and build back up."
-    return p.suggested_weight_kg, f"{last} Stay at {w} and add reps until the top set reaches {TARGET_REPS}."
+    return p.suggested_weight_kg, f"{last} Stay at {w} and add reps until the top set reaches {high}."
 
 
-def _lighter(top: float | None, share: float, assisted: bool) -> float | None:
+def _lighter(top: float | None, share: float, assisted: bool, step: float) -> float | None:
     """A build-up or back-off weight: a share of the top weight, or on an assisted machine more help."""
     if top is None or top <= 0:
         return top
     if assisted:
-        return math.ceil(top * (2 - share) / ASSIST_STEP_KG) * ASSIST_STEP_KG
-    return min(top, max(STEP_KG, math.floor(top * share / STEP_KG) * STEP_KG))
+        return math.ceil(top * (2 - share) / step) * step
+    return min(top, max(step, math.floor(top * share / step) * step))
 
 
-def _sets(count: int, top: float | None, assisted: bool, back_off: bool) -> list[PlannedSet]:
+def _sets(count: int, top: float | None, assisted: bool, back_off: bool, step: float, target: str) -> list[PlannedSet]:
     """Build-up sets into the top set; with a back-off, the top set comes earlier and the last set is lighter."""
     build_ups = min(count - 1 - back_off, 2)
     tops = count - build_ups - back_off
-    sets = [PlannedSet(kind="build-up", weight_kg=_lighter(top, share, assisted), reps=reps) for share, reps in BUILD_UP.get(build_ups, [])]
-    sets += [PlannedSet(kind="top", weight_kg=top, reps=TOP_REPS) for _ in range(tops)]
+    sets = [
+        PlannedSet(kind="build-up", weight_kg=_lighter(top, share, assisted, step), reps=reps)
+        for share, reps in BUILD_UP.get(build_ups, [])
+    ]
+    sets += [PlannedSet(kind="top", weight_kg=top, reps=target) for _ in range(tops)]
     if back_off:
-        sets.append(PlannedSet(kind="back-off", weight_kg=_lighter(top, BACK_OFF[0], assisted), reps=BACK_OFF[1]))
+        sets.append(PlannedSet(kind="back-off", weight_kg=_lighter(top, BACK_OFF[0], assisted, step), reps=BACK_OFF[1]))
     return sets
 
 
-def suggest(day: date, workouts: list[Workout]) -> tuple[list[BodyPart], str | None]:
+def suggest(day: date, workouts: list[Workout], profile: TrainingProfile | None = None) -> tuple[list[BodyPart], str | None]:
     """The day's split, and a note when it is not the weekday's usual one. Sunday is rest. A split
     already logged today stays; otherwise the split after the last one logged comes next."""
-    usual = WEEK.get(day.weekday(), [])
+    days = profile.days if profile else list(WEEK)
+    usual = ROTATION[days.index(day.weekday()) % len(ROTATION)] if day.weekday() in days else []
     if not usual:
         return [], None
     labels = [split_label(parts) for parts in ROTATION]
@@ -201,22 +208,26 @@ def suggest(day: date, workouts: list[Workout]) -> tuple[list[BodyPart], str | N
                    f"on {last.performed_on:%a %d %b}, so {split_label(parts)} is next.")
 
 
-def plan_for(day: date, workouts: list[Workout], parts: list[BodyPart] | None = None) -> DayPlan:
+def plan_for(
+    day: date, workouts: list[Workout], parts: list[BodyPart] | None = None, profile: TrainingProfile | None = None
+) -> DayPlan:
     """The plan for the given parts, or, without them, for the suggested split."""
+    profile = profile or TrainingProfile()
+    workouts = [w for w in workouts if w.status == "finished"]
     notes: list[str] = []
     if parts is None:
-        parts, why = suggest(day, workouts)
+        parts, why = suggest(day, workouts, profile)
         notes += [why] if why else []
     parts = [p for p in canonical_parts(parts) if p != _P.CARDIO]
     label = split_label(parts) if parts else "Rest day"
-    done = any(w.performed_on == day and set(w.body_parts) & set(parts) for w in workouts)
+    done = any(w.performed_on == day and parts and set(w.body_parts) == set(parts) for w in workouts)
     if not parts:
         rest = ["Rest and recover: growth happens between sessions."]
         return DayPlan(date=day, rest=True, body_parts=[], label=label, done=done, notes=rest, exercises=[])
 
     before = sorted((w for w in workouts if w.performed_on < day), key=lambda w: (w.performed_on, w.created_at), reverse=True)
-    progress = {exercise_key(p.name): p for p in summarize_progress(before)}
-    last = next((w for w in before if split_label(w.body_parts) == label), None)
+    progress = {exercise_key(p.name): p for p in summarize_progress(before, profile)}
+    last = next((w for w in before if split_label(w.body_parts) == label and not w.session.short and not w.partial), None)
 
     for part in parts:
         recent = next((w for w in before if part in w.body_parts and (day - w.performed_on).days <= RECOVERY_DAYS), None)
@@ -224,44 +235,77 @@ def plan_for(day: date, workouts: list[Workout], parts: list[BodyPart] | None = 
             notes.append(f"{part.value.capitalize()} was trained on {recent.performed_on:%a %d %b}: go lighter on it today, or rest it.")
 
     planned: list[PlannedExercise] = []
+    initial_sets = 2 if profile.experience == "New" or profile.goal == "Consistency" else DEFAULT_SETS
 
     def add(name: str, part: BodyPart | None, count: int, why: str = "") -> None:
+        pref = profile.lifts.get(exercise_key(name))
+        if pref and pref.preference == "exclude":
+            return
         p = progress.get(exercise_key(name))
-        top, note = _load(p)
-        back_off = _faded(p)
+        low, high = profile.rep_range(exercise_key(name))
+        top, note = _load(p, low, high)
+        target = p.target_reps if p and (p.last_top_weight_kg or pref) else f"{low}–{high}"
+        back_off = _faded(p, low)
+        slot = SLOT_OF.get(exercise_key(name))
+        options = SLOTS[slot[0]][slot[1]][1] if slot else []
+        alternatives = [
+            alt for alt in options if exercise_key(alt) != exercise_key(name)
+            and not ((setting := profile.lifts.get(exercise_key(alt))) and setting.preference == "exclude")
+        ]
         if back_off:
             note += " It faded last time, so after the top set finish with a lighter back-off set."
-        if p is not None and _stalled(p):
-            slot = SLOT_OF.get(exercise_key(name))
-            options = SLOTS[slot[0]][slot[1]][1] if slot else []
-            swap = next((o for o in options if exercise_key(o) not in taken() and exercise_key(o) != exercise_key(name)), None)
+        if p is not None and p.suggestion == Suggestion.KEEP and _stalled(p):
+            swap = next((alt for alt in alternatives if exercise_key(alt) not in taken()), None)
             note += f" Stuck at {_kg(p.last_top_weight_kg, p.assisted)} for {STALL_SESSIONS} sessions: take a lighter week"
             note += f", or swap for {swap}." if swap else "."
         assisted = is_assisted(name)
-        sets = _sets(min(max(count, 2), 5), top, assisted, back_off)
-        planned.append(PlannedExercise(name=name, body_part=part, assisted=assisted, weight_kg=top, sets=sets, note=f"{why}{note}"))
+        step = pref.step if pref else ASSIST_STEP_KG if assisted else STEP_KG
+        sets = _sets(min(max(count, 2), 5), top, assisted, back_off, step, target)
+        planned.append(PlannedExercise(
+            name=name, body_part=part, assisted=assisted, weight_kg=top, sets=sets, note=f"{why}{note}", alternatives=alternatives,
+        ))
 
     def taken() -> set[str]:
         return {exercise_key(e.name) for e in planned}
 
-    carried = [e for e in (last.exercises if last else []) if e.sets]
+    carried = [e for e in (last.exercises if last else []) if any(s.kind != "warm-up" for s in e.sets)]
     for part in parts:
+        for _, options in SLOTS.get(part, []):
+            pinned = next((o for o in options if (pref := profile.lifts.get(exercise_key(o))) and pref.preference == "prefer"), None)
+            if pinned:
+                add(pinned, part, initial_sets)
+        pinned_slots = {SLOT_OF[key] for key in taken() if key in SLOT_OF}
         for exercise in carried:
+            if SLOT_OF.get(exercise_key(exercise.name)) in pinned_slots:
+                continue
             if PART_OF.get(exercise_key(exercise.name)) == part and exercise_key(exercise.name) not in taken():
-                add(exercise.name, part, len(exercise.sets))
+                add(exercise.name, part, sum(s.kind != "warm-up" for s in exercise.sets))
         covered = {SLOT_OF.get(key) for key in taken()}
         for index, (covers, options) in enumerate(SLOTS.get(part, [])):
             if (part, index) in covered:
                 continue
+            options = [o for o in options if not (pref := profile.lifts.get(exercise_key(o))) or pref.preference != "exclude"]
+            if not options:
+                continue
             done_before = [o for o in options if exercise_key(o) in progress]
             pick = max(done_before, key=lambda o: progress[exercise_key(o)].last_performed_on) if done_before else options[0]
-            add(pick, part, DEFAULT_SETS, f"Added for {covers}. ")
+            add(pick, part, initial_sets, f"Added for {covers}. ")
     for exercise in carried:  # names not in the list, kept from last time
         if exercise_key(exercise.name) not in PART_OF and exercise_key(exercise.name) not in taken():
-            add(exercise.name, None, len(exercise.sets))
+            add(exercise.name, None, sum(s.kind != "warm-up" for s in exercise.sets))
 
+    if last and (last.session.energy == "Low" or last.session.sore):
+        notes.append("You reported low energy or soreness last time. The short session is available if you want it.")
     if last is None:
         notes.append(f"First {label} plan: it starts from the usual exercises and adapts once you log it.")
     elif (day - last.performed_on).days > 7:
         notes.append(f"Last {label} was {(day - last.performed_on).days} days ago: start a little lighter.")
-    return DayPlan(date=day, rest=False, body_parts=parts, label=label, done=done, notes=notes, exercises=planned)
+    rests = {e.name: e.rest_seconds for e in CATALOGUE}
+    seconds = 0
+    for e in planned:
+        setting = profile.lifts.get(exercise_key(e.name))
+        rest = setting.rest if setting else rests.get(e.name, 120)
+        e.seconds = len(e.sets) * 45 + (len(e.sets) - 1) * rest + 90
+        seconds += e.seconds
+    return DayPlan(date=day, rest=False, body_parts=parts, label=label, done=done, notes=notes,
+                   exercises=planned, minutes=math.ceil(seconds / 60))

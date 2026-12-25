@@ -25,6 +25,7 @@ type RoutineToday = {
   due: { product_id: string; name: string; brand: string | null }[];
   log: { used: Logged[]; skipped: Logged[] } | null;
   streak: number;
+  scheduled: boolean[];
   last_7: boolean[]; // oldest first, the day shown last
 };
 type SkinToday = { date: string; morning: RoutineToday; evening: RoutineToday };
@@ -52,8 +53,10 @@ function dayOptions(today: SkinToday): { date: string; label: string }[] {
     const iso = d.toLocaleDateString("en-CA");
     const name = back === 0 ? "Today" : back === 1 ? "Yesterday" : d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
     const index = 6 - back; // position in last_7, which ends today
-    const missing = index >= 0 ? (["morning", "evening"] as Routine[]).filter((r) => !today[r].last_7[index]) : [];
-    const note = index < 0 ? "" : missing.length === 0 ? " · both logged" : ` · ${missing.map(title).join(" and ").toLowerCase()} not logged`;
+    const due = (["morning", "evening"] as Routine[]).filter((r) => today[r].scheduled[index]);
+    const missing = due.filter((r) => !today[r].last_7[index]);
+    const note = index < 0 ? "" : !due.length ? " · nothing due" : !missing.length ? " · logged"
+      : missing.length === 2 ? " · AM and PM due" : ` · ${title(missing[0]).toLowerCase()} due`;
     return { date: iso, label: `${name}${note}` };
   });
 }
@@ -207,7 +210,7 @@ function RoutineLog({
           </span>
         </div>
       ) : steps.length === 0 ? (
-        <p className="muted small">{hasSteps ? `Nothing due ${earlier ? "that day" : "today"}.` : "No routine yet: add steps under Routines."}</p>
+        <p className="muted small">{hasSteps ? `Nothing due ${earlier ? "that day" : "today"}.` : "Add steps under Edit routines to get started."}</p>
       ) : (
         <>
           {steps.map((step) => (

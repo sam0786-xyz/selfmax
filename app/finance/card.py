@@ -108,6 +108,9 @@ class EmiStatus(StrictModel):
 
 class CardView(StrictModel):
     card: Card
+    statement_on: date
+    due_on: date | None
+    collection: int
     emis: list[EmiStatus]
     emis_monthly: int  # installments of the EMIs still running
     emis_unbilled: int  # EMI principal still to be billed, holding part of the limit
@@ -117,8 +120,14 @@ def view(card: Card, today: date) -> CardView:
     statuses = [
         EmiStatus(name=e.name, months=e.months, billed=billed(card, e, today), installment=round(installment(e))) for e in card.emis
     ]
+    statement = last_statement(card, today)
+    due = due_date(card, statement)
+    if due and due < today:
+        statement = _on(*_next_month(statement.year, statement.month), card.statement_day)
+        due = due_date(card, statement)
     return CardView(
-        card=card,
+        card=card, statement_on=statement, due_on=due,
+        collection=round(sum(installment(e) for e, _ in on_statement(card, statement))),
         emis=statuses,
         emis_monthly=sum(s.installment for s in statuses if s.billed < s.months),
         emis_unbilled=round(unbilled(card, today)),

@@ -13,17 +13,24 @@ import {
   ExerciseProgress,
   loadHint,
   Segment,
+  Session,
+  TrainingProfile,
+  WorkoutSet,
+  Effort,
   Split,
   splitLabel,
   today,
   Workout,
 } from "./workouts";
 
+import { Elapsed, Stepper, RestTimer, ExercisePicker } from "./workout-controls";
+
 // One exercise in the form; numbers stay as typed until saved.
 type SegmentEntry = { minutes: string; speed: string; incline: string };
 // target is the planned reps ("10", "8–12"), shown until you enter yours.
-type SetEntry = { kg: string; reps: string; target: string };
+type SetEntry = { kind?: WorkoutSet["kind"]; kg: string; reps: string; target: string };
 type Entry = {
+  effort?: Effort | null;
   name: string;
   cardio: boolean;
   carried: boolean; // minutes filled in from last time and not confirmed yet, so not saved by itself
@@ -50,7 +57,7 @@ function fromPlan(plan: DayPlan): Entry[] {
     name: e.name,
     cardio: false,
     carried: false,
-    sets: e.sets.map((s) => ({ kg: s.weight_kg === null ? "" : String(s.weight_kg), reps: "", target: s.reps })),
+    sets: e.sets.map((s) => ({ kg: s.weight_kg === null ? "" : String(s.weight_kg), reps: "", target: s.reps, kind: s.kind })),
     minutes: "",
     km: "",
     segments: [],
@@ -61,9 +68,10 @@ function fromPlan(plan: DayPlan): Entry[] {
 function fromExercise(exercise: Exercise): Entry {
   return {
     name: exercise.name,
+    effort: exercise.effort,
     cardio: exercise.minutes !== null,
     carried: exercise.minutes !== null,
-    sets: exercise.sets.map((s) => ({ kg: String(s.weight_kg), reps: "", target: String(s.reps) })),
+    sets: exercise.sets.map((s) => ({ kg: String(s.weight_kg), reps: "", target: String(s.reps), kind: s.kind })),
     minutes: exercise.minutes === null ? "" : String(exercise.minutes),
     km: exercise.distance_km === null ? "" : String(exercise.distance_km),
     segments: (exercise.segments ?? []).map(toSegmentEntry),
@@ -74,6 +82,11 @@ function fromExercise(exercise: Exercise): Entry {
 // dead spot in the gym loses nothing. The finished sets are also saved to the server as you go.
 type Draft = {
   id: string;
+  session?: Session;
+  active?: number | null;
+  startedAt?: number;
+  pausedAt?: number;
+  revision?: number;
   original: string | null; // an earlier workout being edited, as it was, to undo the changes
   parts: BodyPart[];
   other: boolean;
@@ -90,9 +103,10 @@ type Draft = {
 const DRAFT = "selfmax.workout-draft";
 const AUTOSAVE_MS = 1500;
 const RETRY_MS = 15000;
-const IDLE_MS = 6 * 3600 * 1000; // a saved workout left this long is over, so the form closes
+const IDLE_MS = 6 * 3600 * 1000; // a workout left this long is over, so it finishes by itself
+const idle = (touchedAt: number) => Date.now() - touchedAt > IDLE_MS;
 
-function loadDraft(): Draft | null {
+export function loadDraft(): Draft | null {
   try {
     return JSON.parse(localStorage.getItem(DRAFT) ?? "null");
   } catch {
@@ -100,13 +114,14 @@ function loadDraft(): Draft | null {
   }
 }
 
-function storeDraft(draft: Draft | null) {
+function storeDraft(draft: Draft | null): boolean {
   try {
     if (draft) localStorage.setItem(DRAFT, JSON.stringify(draft));
     else localStorage.removeItem(DRAFT);
   } catch {
-    // no storage: the server still gets every finished set
+    return false;
   }
+  return true;
 }
 
 export const hasDraft = () => loadDraft() !== null;
@@ -116,7 +131,10 @@ export function openForEditing(workout: Workout) {
   const { performed_on, body_parts, exercises, notes } = workout;
   storeDraft({
     id: workout.id,
-    original: JSON.stringify({ performed_on, body_parts, exercises, notes }),
+    original: workout.status === "finished" ? JSON.stringify({ performed_on, body_parts, exercises, notes }) : null,
+    session: workout.session,
+    revision: workout.revision,
+    startedAt: Date.now() - workout.session.duration_seconds * 1000,
     parts: body_parts,
     other: false,
     performedOn: performed_on,
@@ -144,7 +162,7 @@ const entryDone = (e: Entry) => (e.cardio ? !e.carried && toExercise(e).exercise
 // A planned set without reps is not done yet, not a mistake.
 function toExercise(entry: Entry): { exercise: Exercise | null; problem: string } {
   const name = entry.name.trim();
-  const blank = { name, sets: [], minutes: null, distance_km: null, segments: [] };
+  const blank = { name, effort: entry.effort ?? null, sets: [], minutes: null, distance_km: null, segments: [] };
   if (!name) {
     const filled = typed(entry.minutes) || entry.sets.some((s) => typed(s.reps)) || entry.segments.some((g) => typed(g.minutes));
     return { exercise: null, problem: filled ? "Choose the exercise." : "" };
@@ -171,14 +189,15 @@ function toExercise(entry: Entry): { exercise: Exercise | null; problem: string 
     };
   }
   const wrong = entry.sets.findIndex((s) => !setDone(s) && (typed(s.reps) || (s.kg !== "" && !amount(s.kg))));
-  const sets = entry.sets.filter(setDone).map((s) => ({ weight_kg: Number(s.kg), reps: Number(s.reps) }));
+  const sets = entry.sets.filter(setDone).map((s) => ({ weight_kg: Number(s.kg), reps: Number(s.reps), kind: s.kind }));
   return {
     exercise: sets.length > 0 ? { ...blank, sets } : null,
     problem: wrong >= 0 ? `${name}, set ${wrong + 1}: enter kg (0 for bodyweight) and whole reps.` : "",
   };
 }
 
-type SaveStatus = { kind: "idle" } | { kind: "saving" } | { kind: "saved"; at: number } | { kind: "failed"; body: string; message: string; retry: boolean };
+type SaveStatus =
+  { kind: "idle" } | { kind: "saving" } | { kind: "saved"; at: number } | { kind: "failed"; body: string; message: string; retry: boolean };
 
 // Treadmill segments: minutes at a speed and incline, one row per change, with the totals below.
 function Segments({ entry, onChange }: { entry: Entry; onChange: (segments: SegmentEntry[]) => void }) {
@@ -197,9 +216,27 @@ function Segments({ entry, onChange }: { entry: Entry; onChange: (segments: Segm
       </div>
       {entry.segments.map((g, i) => (
         <div key={i} className="segment-row">
-          <input aria-label={`Segment ${i + 1} minutes`} placeholder="min" {...decimal} value={g.minutes} onChange={(e) => set(i, { minutes: e.target.value })} />
-          <input aria-label={`Segment ${i + 1} speed in km/h`} placeholder="km/h" {...decimal} value={g.speed} onChange={(e) => set(i, { speed: e.target.value })} />
-          <input aria-label={`Segment ${i + 1} incline in %`} placeholder="%" {...decimal} value={g.incline} onChange={(e) => set(i, { incline: e.target.value })} />
+          <input
+            aria-label={`Segment ${i + 1} minutes`}
+            placeholder="min"
+            {...decimal}
+            value={g.minutes}
+            onChange={(e) => set(i, { minutes: e.target.value })}
+          />
+          <input
+            aria-label={`Segment ${i + 1} speed in km/h`}
+            placeholder="km/h"
+            {...decimal}
+            value={g.speed}
+            onChange={(e) => set(i, { speed: e.target.value })}
+          />
+          <input
+            aria-label={`Segment ${i + 1} incline in %`}
+            placeholder="%"
+            {...decimal}
+            value={g.incline}
+            onChange={(e) => set(i, { incline: e.target.value })}
+          />
           <button
             type="button"
             className="link"
@@ -223,148 +260,13 @@ function Segments({ entry, onChange }: { entry: Entry; onChange: (segments: Segm
   );
 }
 
-// A number field with − and + either side, for one-handed logging between sets.
-function Stepper({
-  label,
-  unit,
-  step,
-  decimal = false,
-  value,
-  onChange,
-}: {
-  label: string;
-  unit: string;
-  step: number;
-  decimal?: boolean;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const current = Number(value) || 0;
-  const nudge = (by: number) => onChange(String(Math.max(0, Math.round((current + by) * 100) / 100)));
-  return (
-    <span className="stepper">
-      <button type="button" aria-label={`${label}: ${step} less`} disabled={current <= 0} onClick={() => nudge(-step)}>
-        −
-      </button>
-      <input aria-label={label} placeholder={unit} inputMode={decimal ? "decimal" : "numeric"} value={value} onChange={(e) => onChange(e.target.value)} />
-      <button type="button" aria-label={`${label}: ${step} more`} onClick={() => nudge(step)}>
-        +
-      </button>
-    </span>
-  );
-}
-
-// Counts down the rest after a set, keeping the screen on until it is over. The end time is fixed,
-// so it stays right after switching apps.
-function RestTimer({ until, onChange }: { until: number; onChange: (until: number | null) => void }) {
-  const [now, setNow] = useState(() => Date.now());
-  const left = Math.max(0, Math.ceil((until - now) / 1000));
-  const over = left === 0;
-  useEffect(() => {
-    setNow(Date.now());
-    if (until <= Date.now()) return;
-    const timer = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [until, over]);
-  useEffect(() => {
-    if (over) return;
-    const lock = navigator.wakeLock?.request("screen").catch(() => null);
-    return () => {
-      lock?.then((l) => l?.release());
-    };
-  }, [over]);
-  return (
-    <div className={`rest${over ? " over" : ""}`}>
-      <span role="timer">{over ? "Rest over: next set" : `Rest ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`}</span>
-      <span className="links">
-        {!over && (
-          <button type="button" className="link" onClick={() => onChange(until + 30000)}>
-            +30 s
-          </button>
-        )}
-        <button type="button" className="link" onClick={() => onChange(null)}>
-          {over ? "Close" : "Skip"}
-        </button>
-      </span>
-    </div>
-  );
-}
-
-// Find an exercise by typing any part of its name, or pick a recent one.
-function ExercisePicker({
-  recent,
-  groups,
-  all,
-  onPick,
-  onCancel,
-}: {
-  recent: string[];
-  groups: { label: string; names: string[] }[]; // the chosen parts' exercises
-  all: { name: string; part: string }[];
-  onPick: (name: string) => void;
-  onCancel: (() => void) | null;
-}) {
-  const [query, setQuery] = useState("");
-  const typedName = query.trim().split(/\s+/).join(" ");
-  const words = exerciseKey(query).split(/[ -]/).filter(Boolean);
-  const matches = (test: (text: string, word: string) => boolean) =>
-    all.filter((e) => words.every((word) => test(` ${e.name} ${e.part}`.toLowerCase().replace(/[(-]/g, " "), word))).map((e) => e.name);
-  // Names with words that start that way first ("lat" is lateral before plate).
-  const found = [...new Set([...matches((text, word) => text.includes(` ${word}`)), ...matches((text, word) => text.includes(word))])];
-  const exact = all.some((e) => exerciseKey(e.name) === exerciseKey(typedName));
-  const shown =
-    words.length > 0
-      ? [{ label: found.length > 0 ? "Matches" : "No match in the list", names: found }]
-      : [...(recent.length > 0 ? [{ label: "Recent", names: recent }] : []), ...groups];
-  return (
-    <div className="stack">
-      <div className={onCancel ? "row search" : undefined}>
-        <input
-          type="search"
-          aria-label="Search exercises"
-          placeholder="Search exercises"
-          value={query}
-          maxLength={80}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key !== "Enter") return;
-            e.preventDefault(); // not Save
-            if (words.length > 0 && found.length > 0) onPick(found[0]);
-          }}
-        />
-        {onCancel && (
-          <button type="button" className="link" onClick={onCancel}>
-            Cancel
-          </button>
-        )}
-      </div>
-      <div className="picker">
-        {shown.map((group) => (
-          <div key={group.label}>
-            <span className="label">{group.label}</span>
-            {group.names.map((name) => (
-              <button type="button" key={name} onClick={() => onPick(name)}>
-                {name}
-              </button>
-            ))}
-          </div>
-        ))}
-        {typedName && !exact && (
-          <button type="button" className="new" onClick={() => onPick(typedName)}>
-            Add “{typedName}” as your own
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
 const DEFAULT_REST = 120; // seconds, for names not in the list
 const RECENT = 8;
 
 // While a workout is open: one exercise unfolded at a time, the others one line each.
 export function WorkoutForm({
   preset,
+  profile,
   splits,
   catalogue,
   progress,
@@ -373,6 +275,7 @@ export function WorkoutForm({
   onClosed,
 }: {
   preset: DayPlan | null;
+  profile: TrainingProfile;
   splits: Record<string, Split>;
   catalogue: CatalogueEntry[];
   progress: ExerciseProgress[];
@@ -381,6 +284,24 @@ export function WorkoutForm({
   onClosed: (finished: string | null) => void; // remounts the form
 }) {
   const [draft] = useState(loadDraft); // a workout still open from before
+  const [startedAt, setStartedAt] = useState(() => {
+    const now = Date.now();
+    return (draft?.startedAt ?? now) + (draft?.pausedAt && !idle(draft.touchedAt) ? Math.max(0, now - draft.pausedAt) : 0);
+  });
+  const rev = useRef(draft?.revision ?? 0);
+  const [local, setLocal] = useState(true);
+  const [closing, setClosing] = useState(false);
+  const [session, setSession] = useState<Session>(
+    () =>
+      draft?.session ?? {
+        short: preset?.short ?? false,
+        planned_sets: 0,
+        duration_seconds: 0,
+        energy: null,
+        sleep_hours: null,
+        sore: false,
+      },
+  );
   const [id] = useState(() => draft?.id ?? newId());
   const original = draft?.original ?? null;
   const [parts, setParts] = useState<BodyPart[]>(draft?.parts ?? preset?.body_parts ?? []);
@@ -388,13 +309,13 @@ export function WorkoutForm({
   const [choosing, setChoosing] = useState(parts.length === 0); // the group chips are shown
   const [performedOn, setPerformedOn] = useState(() => draft?.performedOn ?? today());
   const [entries, setEntries] = useState<Entry[]>(() => draft?.entries ?? (preset ? fromPlan(preset) : []));
-  const [active, setActive] = useState<number | null>(() => (original ? 0 : firstOpen(entries))); // the unfolded exercise
+  const [active, setActive] = useState<number | null>(() => (draft?.active !== undefined ? draft.active : original ? 0 : firstOpen(entries))); // the unfolded exercise
   const [swapping, setSwapping] = useState(false); // the active exercise is being replaced
   const [planned, setPlanned] = useState<DayPlan | null>(draft ? draft.planned : preset); // the plan the entries came from
   const request = useRef(0); // only the latest group's plan is used
   const [edited, setEdited] = useState(draft?.edited ?? false); // the exercises, so a plan no longer replaces them
   const [notes, setNotes] = useState(draft?.notes ?? "");
-  const [touchedAt, setTouchedAt] = useState<number | null>(draft?.touchedAt ?? null); // anything entered: null means nothing to keep
+  const [touchedAt, setTouchedAt] = useState<number | null>(draft?.touchedAt ?? (preset ? Date.now() : null)); // anything entered: null means nothing to keep
   const [before, setBefore] = useState<ExerciseProgress[] | null>(draft?.progress ?? null);
   const [restUntil, setRestUntil] = useState<number | null>(draft?.restUntil ?? null);
   const [error, setError] = useState("");
@@ -403,17 +324,23 @@ export function WorkoutForm({
 
   useEffect(() => onFocus(focus), [focus, onFocus]);
 
-  // What to send: finished sets only. Minutes carried over from last time wait for a change or for Save.
-  function collect(list: Entry[], withCarried: boolean) {
-    const results = list.filter((e) => withCarried || !e.carried).map(toExercise);
+  // Clearing the last set also clears the remote draft, without finishing it.
+  function collect(list: Entry[]) {
+    const results = list.filter((e) => !e.carried).map(toExercise);
     const exercises = results.flatMap((r) => (r.exercise ? [r.exercise] : []));
     const body =
-      parts.length > 0 && exercises.length > 0
-        ? JSON.stringify({ performed_on: performedOn, body_parts: parts, exercises, notes: notes || null })
+      parts.length > 0 && (exercises.length > 0 || rev.current > 0)
+        ? JSON.stringify({
+            performed_on: performedOn,
+            body_parts: parts,
+            exercises,
+            notes: notes || null,
+            session: { ...session, planned_sets: session.planned_sets || planned?.exercises.reduce((n, e) => n + e.sets.length, 0) || 0 },
+          })
         : null;
     return { exercises, body, problem: results.find((r) => r.problem)?.problem ?? "" };
   }
-  const { exercises: finished, body, problem } = collect(entries, false);
+  const { exercises: finished, body, problem } = collect(entries);
   const synced = useRef(draft?.saved ? body : null); // what the server has
   const queue = useRef<Promise<unknown>>(Promise.resolve()); // one request at a time, so an older save never lands last
   const saved = body === null || body === synced.current;
@@ -424,16 +351,25 @@ export function WorkoutForm({
     return result;
   }
 
-  function send(next: string): Promise<boolean> {
+  function send(next: string, finish = false): Promise<boolean> {
     return enqueue(async () => {
-      if (next === synced.current) return true;
+      if (!finish && next === synced.current) {
+        setStatus({ kind: "saved", at: Date.now() });
+        return true;
+      }
+      const payload = JSON.parse(next);
+      const end = touchedAt !== null && idle(touchedAt) ? touchedAt : Date.now(); // not the hours since you left
+      if (!original) payload.session.duration_seconds = Math.max(0, Math.floor((end - startedAt) / 1000));
+      payload.status = finish ? "finished" : "draft";
+      rev.current = Math.max(Date.now(), rev.current + 1);
+      payload.revision = rev.current;
       setStatus({ kind: "saving" });
       try {
         const response = await fetch(`/v1/body/workouts/${id}`, {
           method: "PUT",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: next,
+          body: JSON.stringify(payload),
           keepalive: true, // finishes even if the app is closed
           signal: AbortSignal.timeout(30000),
         });
@@ -452,6 +388,7 @@ export function WorkoutForm({
   }
 
   function touch() {
+    if (touchedAt === null) setStartedAt(Date.now());
     setTouchedAt(Date.now());
     setBefore((current) => current ?? progress);
     setError("");
@@ -466,29 +403,49 @@ export function WorkoutForm({
   // Keep the draft on every change, and save it shortly after the last one.
   useEffect(() => {
     if (touchedAt === null) return;
-    const kept = { id, original, parts, other, performedOn, entries, planned, edited, notes, touchedAt, restUntil, saved };
-    storeDraft({ ...kept, progress: before ?? progress });
-    if (saved && !problem && Date.now() - touchedAt > IDLE_MS) return close();
+    const kept = {
+      id,
+      session,
+      active,
+      startedAt,
+      revision: rev.current,
+      original,
+      parts,
+      other,
+      performedOn,
+      entries,
+      planned,
+      edited,
+      notes,
+      touchedAt,
+      restUntil,
+      saved,
+    };
+    setLocal(storeDraft({ ...kept, progress: before ?? progress }));
+    if (closing || original) return;
     if (body === null || saved || status.kind === "saving") return;
     if (status.kind === "failed" && !status.retry && status.body === body) return; // refused: wait for a change
     const timer = setTimeout(() => send(body), status.kind === "failed" ? RETRY_MS : AUTOSAVE_MS);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [parts, other, performedOn, entries, planned, edited, notes, touchedAt, restUntil, status]);
+  }, [parts, other, performedOn, entries, planned, edited, notes, touchedAt, restUntil, status, session, active, closing]);
 
-  // Leaving the tab or the app saves at once. Coming back the next day starts afresh.
+  // Flush pending draft changes before navigating. A workout you forgot to finish is finished here.
   const leave = useRef(() => {});
   leave.current = () => {
     if (touchedAt === null) {
       if (performedOn !== today()) setPerformedOn(today());
-    } else if (body !== null && !saved) send(body);
-    else if (!problem && Date.now() - touchedAt > IDLE_MS) close();
+    } else if (idle(touchedAt) && !original && !closing && !problem && (finished.length > 0 || body === null)) {
+      if (finished.length > 0 && body !== null) complete(body);
+      else close();
+    } else if (body !== null && !saved && !original && !closing) send(body);
   };
   useEffect(() => {
     const run = () => leave.current();
     document.addEventListener("visibilitychange", run);
     window.addEventListener("pagehide", run);
     window.addEventListener("online", run);
+    run();
     return () => {
       document.removeEventListener("visibilitychange", run);
       window.removeEventListener("pagehide", run);
@@ -502,12 +459,13 @@ export function WorkoutForm({
   async function choose(nextParts: BodyPart[]) {
     setParts(nextParts);
     if (edited) return;
+    touch();
     const id = ++request.current;
     const last = splits[splitLabel(nextParts)]?.exercises ?? [];
     let plan: DayPlan | null = null;
     if (nextParts.length > 0) {
       try {
-        const response = await fetch(`/v1/body/plan?${nextParts.map((p) => `parts=${p}`).join("&")}`, { credentials: "same-origin" });
+        const response = await fetch(`/v1/body/training?${nextParts.map((p) => `parts=${p}`).join("&")}`, { credentials: "same-origin" });
         if (response.ok) plan = await response.json();
       } catch {
         // offline: the last workout below
@@ -525,6 +483,7 @@ export function WorkoutForm({
   }
 
   function change(next: Entry[]) {
+    request.current++;
     touch();
     setEdited(true);
     setEntries(next);
@@ -546,26 +505,41 @@ export function WorkoutForm({
   function startRest(index: number, sets: SetEntry[]) {
     const more = !sets.every(setDone) || entries.some((e, i) => i !== index && !entryDone(e));
     if (more && performedOn === today()) {
-      setRestUntil(Date.now() + (listed.get(entries[index].name)?.rest_seconds || DEFAULT_REST) * 1000);
+      setRestUntil(
+        Date.now() + (profile.lifts[exerciseKey(entries[index].name)]?.rest || listed.get(entries[index].name)?.rest_seconds || DEFAULT_REST) * 1000,
+      );
     }
   }
 
   const changeSet = (index: number, i: number, changes: Partial<SetEntry>) =>
-    updateSets(index, entries[index].sets.map((s, j) => (j === i ? { ...s, ...changes } : s)));
+    updateSets(
+      index,
+      entries[index].sets.map((s, j) => (j === i ? { ...s, ...changes } : s)),
+    );
 
   // One tap logs a set as planned. For a range that is last time's reps at the same weight, or the
   // low end. Reps already entered are never changed: the tap then only restarts the rest.
   function tick(index: number, i: number, p: ExerciseProgress | undefined) {
     const set = entries[index].sets[i];
     if (setDone(set)) return startRest(index, entries[index].sets);
-    const repeat = set.target.includes("–") && p && Number(set.kg) === p.last_top_weight_kg;
+    const repeat =
+      set.target.includes("–") &&
+      p &&
+      Number(set.kg) === p.last_top_weight_kg &&
+      p.last_top_reps[0] >= parseInt(set.target, 10) &&
+      p.last_top_reps[0] <= Number(set.target.split("–")[1]);
     changeSet(index, i, { reps: repeat ? String(p.last_top_reps[0]) : String(parseInt(set.target, 10)) });
   }
 
   function unfold(index: number | null) {
     setActive(index);
     setSwapping(false);
-    if (index !== null) requestAnimationFrame(() => document.querySelector(".exercise")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    if (index !== null)
+      requestAnimationFrame(() =>
+        document
+          .querySelector(".exercise")
+          ?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" }),
+      );
   }
 
   function pick(index: number, name: string) {
@@ -577,51 +551,69 @@ export function WorkoutForm({
     const lastSegments = workouts.flatMap((w) => w.exercises).find((e) => segmented(e.name) && e.segments?.length)?.segments ?? [];
     const p = progressByKey.get(exerciseKey(name));
     const kg = p ? String(p.suggested_weight_kg ?? p.last_top_weight_kg) : "";
-    update(index, {
+    const done = entry.sets.filter(setDone);
+    const remaining = entry.sets.filter((set) => !setDone(set));
+    const preserve = done.length > 0 || (entry.cardio && !entry.carried && !!toExercise(entry).exercise);
+    const replacement: Entry = {
+      ...blankEntry(),
       name,
       cardio,
       carried: cardio && segmented(name) && lastSegments.length > 0,
-      // Finished sets stay; the rest take this exercise's own weight.
-      sets: cardio ? [] : (entry.sets.length > 0 ? entry.sets : blankSets(3)).map((s) => (setDone(s) ? s : { ...s, kg, target: s.target || "8–12" })),
-      minutes: cardio ? entry.minutes : "",
-      km: cardio ? entry.km : "",
+      sets: cardio
+        ? []
+        : (remaining.length ? remaining : blankSets(3)).map((s) => ({
+            ...s,
+            kg,
+            reps: "",
+            target: p?.target_reps ?? "8–12",
+            kind: "working",
+          })),
+      minutes: "",
+      km: "",
       segments: cardio && segmented(name) ? (lastSegments.length > 0 ? lastSegments.map(toSegmentEntry) : [blankSegment()]) : [],
-    });
-    setSwapping(false);
+    };
+    const next = [...entries];
+    next.splice(index, 1, ...(preserve ? [{ ...entry, sets: done }] : []), replacement);
+    change(next);
+    unfold(index + Number(preserve));
   }
 
-  // Save everything shown now, including minutes carried over from last time.
-  async function saveNow(): Promise<boolean> {
-    const all = collect(entries, true);
-    if (all.body === null) {
-      setError(all.problem || "Enter the reps for at least one set first.");
-      return false;
+  async function complete(next: string) {
+    setClosing(true);
+    if (await send(next, true)) close(original ? null : id);
+    else {
+      setClosing(false);
+      setError("Could not finish. Your workout is still open. Retry when connected.");
     }
-    touch();
-    setError(all.problem);
-    setEntries(entries.map((e) => ({ ...e, carried: false })));
-    return (await send(all.body)) && !all.problem;
   }
 
-  async function finish() {
-    if (await saveNow()) close(original ? null : id);
+  function finish() {
+    if (closing) return;
+    if (problem) return setError(problem);
+    if (!body || !finished.length) return setError("Enter a set or cardio minutes first.");
+    const remaining = entries.reduce((n, e) => n + (e.cardio ? Number(!entryDone(e)) : e.sets.filter((s) => !setDone(s)).length), 0);
+    const left = Math.max(remaining, JSON.parse(body).session.planned_sets - setCount);
+    if (left && !window.confirm(`Finish without the ${left} unconfirmed sets or cardio entries?`)) return;
+    complete(body);
   }
 
   async function discard() {
     if (!window.confirm(original ? "Put this workout back as it was?" : "Discard this workout? The sets saved so far are deleted too.")) return;
-    setStatus({ kind: "saving" }); // holds back the next autosave
-    const gone = original
-      ? await send(original)
-      : await enqueue(async () => {
-          const response = await fetch(`/v1/body/workouts/${id}`, { method: "DELETE", credentials: "same-origin" }).catch(() => null);
-          return response !== null && (response.ok || response.status === 404); // 404: nothing was saved yet
-        });
+    if (original) return close();
+    setClosing(true);
+    setStatus({ kind: "saving" });
+    const gone = await enqueue(async () => {
+      const response = await fetch(`/v1/body/workouts/${id}`, { method: "DELETE", credentials: "same-origin" }).catch(() => null);
+      return response !== null && (response.ok || response.status === 404); // 404: nothing was saved yet
+    });
     if (gone) return close();
+    setClosing(false);
     setStatus({ kind: "idle" });
     setError("That did not work. Try again when you are online.");
   }
 
   const setCount = finished.reduce((sum, e) => sum + e.sets.length, 0);
+  const totalSets = entries.reduce((n, e) => n + e.sets.length, 0);
   const summary = `${finished.length} exercise${finished.length === 1 ? "" : "s"}${setCount > 0 ? `, ${setCount} set${setCount === 1 ? "" : "s"}` : ""}`;
   const time = (at: number) => new Date(at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
   const waiting = entries.filter((e) => e.carried).map((e) => e.name);
@@ -631,7 +623,7 @@ export function WorkoutForm({
         ? `${status.message} Kept on this phone; trying again soon.`
         : `Not saved: ${status.message}`
       : saved && waiting.length > 0
-        ? `${waiting.join(", ")}: filled in from last time. Tap Save to log it.`
+        ? `${waiting.join(", ")}: filled in from last time. Confirm to log it.`
         : body === null
           ? "Saves by itself as you go."
           : saved
@@ -664,7 +656,7 @@ export function WorkoutForm({
   // Sets at last time's top weight move to the suggested weight; lighter warm-up sets stay.
   function applySuggestion(index: number, p: ExerciseProgress) {
     update(index, {
-      sets: entries[index].sets.map((s) => (Number(s.kg) === p.last_top_weight_kg ? { ...s, kg: String(p.suggested_weight_kg) } : s)),
+      sets: entries[index].sets.map((s) => (!setDone(s) && Number(s.kg) === p.last_top_weight_kg ? { ...s, kg: String(p.suggested_weight_kg) } : s)),
     });
   }
 
@@ -675,14 +667,26 @@ export function WorkoutForm({
   }
 
   // The exercise to go to next: the first unfinished one after this, or before it.
-  const following = active === null ? null : [...entries.keys()].slice(active + 1).concat([...entries.keys()].slice(0, active)).find((i) => !entryDone(entries[i]));
+  const following =
+    active === null
+      ? null
+      : [...entries.keys()]
+          .slice(active + 1)
+          .concat([...entries.keys()].slice(0, active))
+          .find((i) => !entryDone(entries[i]));
 
+  const current = active !== null ? entries[active] : undefined;
+  const nextEntry = current && !entryDone(current) ? current : following != null ? entries[following] : undefined;
+  const nextSet = nextEntry?.sets.find((s) => !setDone(s));
   return (
     <form
       className="stack"
       onSubmit={(event) => {
         event.preventDefault();
-        saveNow();
+        if (original || closing) return;
+        if (problem) return setError(problem);
+        if (!body || !finished.length) return setError("Enter a set or cardio minutes first.");
+        send(body);
       }}
     >
       {focus && (
@@ -693,6 +697,19 @@ export function WorkoutForm({
               {choosing ? "Done" : "Change group"}
             </button>
           )}
+        </div>
+      )}
+      {focus && !original && (
+        <div className="section-head small">
+          <span>{totalSets ? `${setCount} of ${totalSets} sets logged` : "Elapsed time"}</span>
+          <Elapsed start={startedAt} />
+        </div>
+      )}
+      {focus && !original && totalSets > 0 && (
+        <div className="session-track" aria-hidden="true">
+          {Array.from({ length: totalSets }, (_, i) => (
+            <i key={i} className={i < setCount ? "logged" : ""} />
+          ))}
         </div>
       )}
       {(choosing || parts.length === 0) && (
@@ -731,28 +748,33 @@ export function WorkoutForm({
 
       {parts.length > 0 && (
         <>
-          {planned && planned.label === selected
-            ? !edited && (
-                <>
-                  <p className="muted small">Tap ✓ to log a set as planned, or enter the reps you did. To undo a set, clear its reps.</p>
-                  {planned.notes.map((note) => (
-                    <p key={note} className="muted small">
-                      {note}
-                    </p>
-                  ))}
-                </>
-              )
-            : !edited &&
-              last?.last_performed_on &&
-              entries.length > 0 && (
-                <p className="muted small">
-                  From your last {selected} workout ({last.last_performed_on}). Change what&apos;s different.
-                </p>
-              )}
+          {planned && planned.label === selected ? (
+            <details className="small muted">
+              <summary>Session notes & logging tips</summary>
+              <p>Tap ✓ to log the target or enter your actual reps. Use 0 kg for bodyweight. Tap a set type to mark a warm-up.</p>
+              {planned.notes.map((note) => (
+                <p key={note}>{note}</p>
+              ))}
+            </details>
+          ) : (
+            !edited &&
+            last?.last_performed_on &&
+            entries.length > 0 && (
+              <p className="muted small">
+                From your last {selected} workout ({last.last_performed_on}). Change what&apos;s different.
+              </p>
+            )
+          )}
           {entries.map((entry, index) => {
             if (index !== active) {
               return (
-                <button type="button" key={index} className={`folded${entryDone(entry) ? " done" : ""}`} aria-expanded={false} onClick={() => unfold(index)}>
+                <button
+                  type="button"
+                  key={index}
+                  className={`folded${entryDone(entry) ? " done" : ""}`}
+                  aria-expanded={false}
+                  onClick={() => unfold(index)}
+                >
                   <span>{entry.name || "New exercise"}</span>
                   <span className="tabular">{progressText(entry)}</span>
                 </button>
@@ -761,10 +783,11 @@ export function WorkoutForm({
             const p = entry.name ? progressByKey.get(exerciseKey(entry.name)) : undefined;
             const canUse =
               p?.suggestion === "increase" || p?.suggestion === "decrease"
-                ? entry.sets.some((s) => Number(s.kg) === p.last_top_weight_kg) &&
-                  !entry.sets.some((s) => Number(s.kg) === p.suggested_weight_kg) // already planned at the new weight
+                ? entry.sets.some((s) => Number(s.kg) === p.last_top_weight_kg) && !entry.sets.some((s) => Number(s.kg) === p.suggested_weight_kg) // already planned at the new weight
                 : false;
             const advice = planned?.exercises.find((e) => e.name === entry.name)?.note ?? (p && loadHint(p));
+            const setting = profile.lifts[exerciseKey(entry.name)];
+            const alternatives = planned?.exercises.find((e) => e.name === entry.name)?.alternatives?.filter((n) => !used.has(n)) ?? [];
             const picking = swapping || !entry.name;
             return (
               <div key={index} className="stack exercise">
@@ -782,6 +805,7 @@ export function WorkoutForm({
                       type="button"
                       className="link"
                       onClick={() => {
+                        if (toExercise(entry).exercise && !window.confirm("Remove this exercise and all its logged sets?")) return;
                         const rest = entries.filter((_, i) => i !== index);
                         change(rest);
                         unfold(firstOpen(rest));
@@ -792,12 +816,33 @@ export function WorkoutForm({
                   </span>
                 </div>
                 {picking ? (
-                  <ExercisePicker recent={recent} groups={groups} all={all} onPick={(name) => pick(index, name)} onCancel={entry.name ? () => setSwapping(false) : null} />
+                  <ExercisePicker
+                    recent={recent}
+                    groups={alternatives.length ? [{ label: "Same movement", names: alternatives }, ...groups] : groups}
+                    all={all}
+                    onPick={(name) => pick(index, name)}
+                    onCancel={entry.name ? () => setSwapping(false) : null}
+                  />
                 ) : (
                   <>
+                    {p && (
+                      <p className="last-performance small">
+                        Last time · {p.last_top_weight_kg} kg{p.assisted ? " assistance" : ""} × {p.last_top_reps.join(", ")}
+                        {p.last_effort ? " · " + p.last_effort : ""}
+                      </p>
+                    )}
+                    {setting?.setup && <p className="small">{setting.setup}</p>}
+                    {entry.carried && (
+                      <button type="button" className="secondary" onClick={() => update(index, {})}>
+                        Confirm copied cardio
+                      </button>
+                    )}
                     {advice && !entry.cardio && (
                       <div className="hint">
-                        <span className="muted small">{advice}</span>
+                        <details className="small muted">
+                          <summary>Why this target?</summary>
+                          {advice}
+                        </details>
                         {p && canUse && (
                           <button type="button" className="link quiet" onClick={() => applySuggestion(index, p)}>
                             Use {p.suggested_weight_kg} kg
@@ -809,22 +854,63 @@ export function WorkoutForm({
                       <Segments entry={entry} onChange={(segments) => update(index, { segments })} />
                     ) : entry.cardio ? (
                       <div className="row even">
-                        <input aria-label="Minutes" placeholder="Minutes" {...decimal} value={entry.minutes} onChange={(e) => update(index, { minutes: e.target.value })} />
-                        <input aria-label="Distance in km" placeholder="km (optional)" {...decimal} value={entry.km} onChange={(e) => update(index, { km: e.target.value })} />
+                        <input
+                          aria-label="Minutes"
+                          placeholder="Minutes"
+                          {...decimal}
+                          value={entry.minutes}
+                          onChange={(e) => update(index, { minutes: e.target.value })}
+                        />
+                        <input
+                          aria-label="Distance in km"
+                          placeholder="km (optional)"
+                          {...decimal}
+                          value={entry.km}
+                          onChange={(e) => update(index, { km: e.target.value })}
+                        />
                       </div>
                     ) : (
                       <>
                         <div className="set-row muted small" aria-hidden="true">
                           <span />
-                          <span>kg</span>
+                          <span>{setting?.per_hand ? "kg each" : p?.assisted ? "Assist kg" : "kg"}</span>
                           <span>reps</span>
                           <span />
                         </div>
                         {entry.sets.map((set, i) => (
                           <div key={i} className="set-row">
-                            <span className="muted small">Set {i + 1}</span>
-                            <Stepper label={`Set ${i + 1} kg`} unit="kg" step={KG_STEP} decimal value={set.kg} onChange={(kg) => changeSet(index, i, { kg })} />
-                            <Stepper label={`Set ${i + 1} reps`} unit={set.target || "reps"} step={1} value={set.reps} onChange={(reps) => changeSet(index, i, { reps })} />
+                            <button
+                              type="button"
+                              className="link role-label"
+                              title="Change set type"
+                              aria-label={`Set ${i + 1} type, ${set.kind || "working"}`}
+                              onClick={() => changeSet(index, i, { kind: set.kind === "warm-up" ? "working" : "warm-up" })}
+                            >
+                              {set.kind === "warm-up"
+                                ? "Warm"
+                                : set.kind === "top"
+                                  ? "Top"
+                                  : set.kind === "back-off"
+                                    ? "Back-off"
+                                    : set.kind === "build-up"
+                                      ? "Build"
+                                      : "Set " + (i + 1)}
+                            </button>
+                            <Stepper
+                              label={`Set ${i + 1} kg`}
+                              unit="kg"
+                              step={setting?.step ?? (p?.assisted ? 5 : KG_STEP)}
+                              decimal
+                              value={set.kg}
+                              onChange={(kg) => changeSet(index, i, { kg })}
+                            />
+                            <Stepper
+                              label={`Set ${i + 1} reps`}
+                              unit={set.target || "reps"}
+                              step={1}
+                              value={set.reps}
+                              onChange={(reps) => changeSet(index, i, { reps })}
+                            />
                             <button
                               type="button"
                               className={`tick-set${setDone(set) ? " on" : ""}`}
@@ -837,6 +923,32 @@ export function WorkoutForm({
                             </button>
                           </div>
                         ))}
+                        <div className="chips">
+                          {entry.sets.some(setDone) && (
+                            <button
+                              type="button"
+                              className="link"
+                              onClick={() => {
+                                const i = entry.sets.map(setDone).lastIndexOf(true);
+                                changeSet(index, i, { reps: "" });
+                                setRestUntil(null);
+                              }}
+                            >
+                              Undo set {entry.sets.map(setDone).lastIndexOf(true) + 1}
+                            </button>
+                          )}
+                          {(["Easy", "Hard", "Max"] as const).map((level) => (
+                            <button
+                              key={level}
+                              type="button"
+                              className={`chip ${entry.effort === level ? "on" : ""}`}
+                              aria-pressed={entry.effort === level}
+                              onClick={() => update(index, { effort: level === entry.effort ? null : level })}
+                            >
+                              {level}
+                            </button>
+                          ))}
+                        </div>
                         <div className="workout-head">
                           <button
                             type="button"
@@ -849,7 +961,14 @@ export function WorkoutForm({
                             + Add set
                           </button>
                           {entry.sets.length > 1 && (
-                            <button type="button" className="link" onClick={() => update(index, { sets: entry.sets.slice(0, -1) })}>
+                            <button
+                              type="button"
+                              className="link"
+                              onClick={() => {
+                                if (!setDone(entry.sets[entry.sets.length - 1]) || window.confirm("Remove this logged set?"))
+                                  update(index, { sets: entry.sets.slice(0, -1) });
+                              }}
+                            >
                               Remove last set
                             </button>
                           )}
@@ -880,6 +999,7 @@ export function WorkoutForm({
             <input
               aria-label="Date"
               type="date"
+              max={today()}
               value={performedOn}
               onChange={(e) => {
                 touch();
@@ -898,18 +1018,95 @@ export function WorkoutForm({
               }}
             />
           </div>
+          <details>
+            <summary>Recovery & session notes</summary>
+            <div className="stack">
+              <label>
+                Energy
+                <select
+                  value={session.energy ?? ""}
+                  onChange={(e) => {
+                    touch();
+                    setSession({ ...session, energy: (e.target.value || null) as Session["energy"] });
+                  }}
+                >
+                  <option value="">Unspecified</option>
+                  <option>Low</option>
+                  <option>Normal</option>
+                  <option>High</option>
+                </select>
+              </label>
+              <label>
+                Sleep in hours
+                <input
+                  type="number"
+                  min={0}
+                  max={24}
+                  step={0.5}
+                  value={session.sleep_hours ?? ""}
+                  onChange={(e) => {
+                    touch();
+                    setSession({ ...session, sleep_hours: e.target.value ? Number(e.target.value) : null });
+                  }}
+                />
+              </label>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={session.sore}
+                  onChange={() => {
+                    touch();
+                    setSession({ ...session, sore: !session.sore });
+                  }}
+                />
+                Feeling sore
+              </label>
+            </div>
+          </details>
           <div className="save-bar">
-            {restUntil !== null && <RestTimer until={restUntil} onChange={setRestUntil} />}
-            <span className={`small ${error || problem ? "error" : "muted tabular"}`} role="status">
-              {error || problem || statusText}
+            {restUntil !== null && (
+              <>
+                <RestTimer until={restUntil} onChange={setRestUntil} />
+                {nextEntry && nextSet && (
+                  <span className="next-target small">
+                    Next · {nextEntry.name} {nextSet.kg && `· ${nextSet.kg} kg`}
+                    {nextSet.target && ` × ${nextSet.target}`}
+                  </span>
+                )}
+              </>
+            )}
+            <span className={`small ${error || problem || !local ? "error" : "muted tabular"}`} role="status">
+              {error || problem || (!local ? "Local storage unavailable. Keep this page open." : original ? "Edits saved on Finish" : statusText)}
             </span>
-            <button type="submit">Save</button>
-          </div>
-          {touchedAt !== null && (
-            <button type="button" className="secondary" onClick={finish}>
+            {!original && (
+              <button type="submit" className="secondary">
+                Save
+              </button>
+            )}
+            {local && touchedAt !== null && (
+              <a
+                className="text-link"
+                href="#today"
+                onClick={(event) => {
+                  const current = loadDraft();
+                  if (!current || current.id !== id || !storeDraft({ ...current, pausedAt: Date.now() })) {
+                    event.preventDefault();
+                    setLocal(false);
+                  }
+                }}
+              >
+                Pause
+              </a>
+            )}
+            {following != null && following !== active && (
+              <button className="secondary" type="button" onClick={() => unfold(following)}>
+                Next
+              </button>
+            )}
+            <button type="button" disabled={closing} onClick={finish}>
               {original ? "Finish editing" : "Finish workout"}
             </button>
-          )}
+          </div>
         </>
       )}
       {focus && (

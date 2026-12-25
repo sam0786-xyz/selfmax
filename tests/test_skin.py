@@ -212,3 +212,9 @@ class TestRule:
         assert propose(self.ROUTINES, [make_log(date(2026, 11, 30))], TODAY, self.NOW) == []
         assert propose(Routines(), [make_log(date(2026, 11, 1))], TODAY, self.NOW) == []
         assert propose(self.ROUTINES, [], TODAY, self.NOW) == []
+
+
+def test_weekday_only_reminders_wait_for_scheduled_days():
+    routines = Routines(evening=[Step(product_id="p", days=[0])])
+    last = make_log(date(2026, 11, 23))
+    assert propose(routines, [last], TODAY, datetime(2026, 12, 2, tzinfo=UTC)) == []
