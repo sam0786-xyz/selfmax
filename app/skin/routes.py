@@ -113,7 +113,7 @@ def _draft(run) -> lookup.LookupResult:
 
 @router.post("/products/lookup")
 def look_up_product(body: LookupIn) -> lookup.LookupResult:
-    """Key ingredients for a product, from Gemini with Google Search. A draft: nothing is stored."""
+    """Key ingredients for a product, from Gemini with web search. A draft: nothing is stored."""
     return _draft(lambda: lookup.look_up(body.name.strip(), (body.brand or "").strip() or None))
 
 

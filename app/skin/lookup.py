@@ -1,4 +1,4 @@
-"""Filling in a product's key ingredients: from its name (Gemini with Google Search)
+"""Filling in a product's key ingredients: from its name (Gemini with web search)
 or from a photo of its packaging (Gemini reading the label).
 
 Either way the result is a draft the user checks and edits before saving; nothing
@@ -23,7 +23,7 @@ KEY_INGREDIENTS = (
 )
 
 SEARCH_PROMPT = (
-    "Always search Google for the exact skincare product first, preferring the brand's own site and large "
+    "Always search the web for the exact skincare product first, preferring the brand's own site and large "
     "retailers. Then give its full name and brand as sold, and list its key active ingredients, one per line, "
     "with strengths when stated. Say plainly if you cannot find the exact product."
 )

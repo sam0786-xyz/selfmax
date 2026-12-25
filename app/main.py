@@ -87,7 +87,7 @@ def model_usage():
     now = datetime.now(UTC)
     daily, monthly = model.get_ledger().totals(now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"))
     return {"daily": daily, "monthly": monthly, "monthly_limit": model.MONTHLY_USD,
-            "model": config.GEMINI_MODEL, "configured": bool(config.GEMINI_API_KEY)}
+            "model": config.OPENROUTER_MODEL, "configured": bool(config.OPENROUTER_API_KEY)}
 
 
 app.include_router(auth.router)

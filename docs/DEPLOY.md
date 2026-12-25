@@ -60,13 +60,13 @@ gcloud run deploy selfmax --source . --region us-central1 --project $P \
   --set-secrets SELFMAX_ACCESS_TOKEN=selfmax-access-token:latest
 ```
 
-Gemini (meal estimates): the paid-tier key is stored in this project too, readable only by the app.
+Store the OpenRouter key in Secret Manager for the backend. The CFO has its own key. Never expose either key to the frontend or use a NEXT_PUBLIC_ variable.
 
 ```bash
-# Paste the paid-tier key when prompted; it is not echoed or saved in shell history.
-read -rs KEY && printf %s "$KEY" | gcloud secrets create selfmax-gemini-api-key --data-file=- --project $P && unset KEY
-gcloud secrets add-iam-policy-binding selfmax-gemini-api-key --member serviceAccount:$SA --role roles/secretmanager.secretAccessor --project $P
-gcloud run services update selfmax --region us-central1 --project $P --update-secrets GEMINI_API_KEY=selfmax-gemini-api-key:latest
+# Paste the key when prompted; it is not echoed or saved in shell history.
+read -rs KEY && printf %s "$KEY" | gcloud secrets create selfmax-openrouter-api-key --data-file=- --project $P && unset KEY
+gcloud secrets add-iam-policy-binding selfmax-openrouter-api-key --member serviceAccount:$SA --role roles/secretmanager.secretAccessor --project $P
+gcloud run services update selfmax --region us-central1 --project $P --update-secrets OPENROUTER_API_KEY=selfmax-openrouter-api-key:latest
 ```
 
 `--allow-unauthenticated` lets requests reach the app, which enforces the access token itself (as the CFO does).

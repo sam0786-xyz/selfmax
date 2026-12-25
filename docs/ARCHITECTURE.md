@@ -123,7 +123,7 @@ flowchart TD
     BODY --> FS[("SELFMAX Firestore: collections per domain")]
     SKIN --> FS
     GROW --> FS
-    MODEL --> GEMINI["Gemini API, paid tier"]
+    MODEL --> GEMINI["Gemini through OpenRouter"]
     PHOTOS["Apple Photos: private album"] -.->|"date and notes only"| BODY
     PHOTOS -.->|"date and notes only"| SKIN
 ```
@@ -221,7 +221,7 @@ Individual transactions, payees, UPI IDs, and debts are never returned.
 
 #### Existing cloud processing
 
-The CFO already sends Class C financial data to Gemini (`gemini-4-hydrogen` by default, with low thinking) in three places (audited 2026-12-02):
+The CFO sends Class C financial data to Gemini through OpenRouter (`google/gemini-4-hydrogen` by default, with low thinking) in three places (audited 2026-12-02; moved to OpenRouter with the owner's approval on 2026-12-25):
 
 | Call | What Gemini receives |
 |---|---|
@@ -229,7 +229,7 @@ The CFO already sends Class C financial data to Gemini (`gemini-4-hydrogen` by d
 | Fallback classification (`classify_structured_transaction`) | Structured fields only: direction, channel, amount, merchant, raw and normalised payee, UPI VPA and handle |
 | Spending check (`/cfo-check`) | The user's spoken request, current balance, names and amounts of people who owe money, and points/credit balances |
 
-Removing OTPs does not anonymise this data: merchant, amount, date, UPI IDs, and payment patterns remain sensitive and identifying, and the spending check includes other people's names. This is a documented exception to the Class C policy (see [Approved processors](#approved-processors)), allowed only on the paid Gemini API tier and only for these inputs. Sending any new field requires updating this table first.
+Removing OTPs does not anonymise this data: merchant, amount, date, UPI IDs, and payment patterns remain sensitive and identifying, and the spending check includes other people's names. This is a documented exception to the Class C policy (see [Approved processors](#approved-processors)), allowed only on zero-retention endpoints and only for these inputs. Sending any new field requires updating this table first.
 
 ### 2. Body Agent
 
@@ -481,7 +481,7 @@ Skin check-ins the user records (an overall rating, cosmetic concerns such as ac
 | Processor | Allowed data | Conditions |
 |---|---|---|
 | Google Cloud (Cloud Run, Firestore, Cloud Scheduler) | A, B, C | Hosting and storage for SELFMAX and the CFO, in separate projects |
-| Gemini API, paid tier | A; B (meal descriptions for nutrition estimates, corrected meal drafts and the user's answers to the model's questions for re-estimates, a goal's title, kind and milestone titles for next-step suggestions, recent skin check-ins with routine product names and key ingredients for skin summaries, routine product names, key ingredients and weekdays for routine checks, and a skincare product's name and brand, or a photo of its packaging, for filling in its key ingredients, see [SELFMAX model calls](#selfmax-model-calls); meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Paid tier only, never the free tier; each task sends only the fields it needs |
+| Gemini through OpenRouter (Google Vertex AI; Exa for product lookups) | A; B (meal descriptions for nutrition estimates, corrected meal drafts and the user's answers to the model's questions for re-estimates, a goal's title, kind and milestone titles for next-step suggestions, recent skin check-ins with routine product names and key ingredients for skin summaries, routine product names, key ingredients and weekdays for routine checks, and a skincare product's name and brand, or a photo of its packaging, for filling in its key ingredients, see [SELFMAX model calls](#selfmax-model-calls); meal photographs only with location and other metadata stripped, for one-time recognition, not stored); C only for the CFO inputs listed under [Existing cloud processing](#existing-cloud-processing) | Zero-retention endpoints only, data collection denied, no fallback provider; each task sends only the fields it needs |
 
 Storage and model processing are separate decisions: Google Cloud storing a record does not permit sending it to Gemini. Body and skin photographs are not sent to any model in the initial scope; a product packaging photo is not a skin photograph, and the dashboard says never to photograph skin for it. A photo that is analysed but not stored has still left the device, so the provider's retention terms apply to it.
 
@@ -552,7 +552,7 @@ Deleting from Firestore does not remove every copy at once:
 | The backup the script takes first, and older local backups | Until deleted | Delete the files in `~/selfmax-backups` |
 | Managed daily backups | 7 days | `gcloud firestore backups list --location us-central1 --project <project>`, then `gcloud firestore backups delete --backup <id> --location us-central1 --project <project>` (this removes every module's data in that backup) |
 | Cloud Logging | 30 days | Logs hold request URLs (with IDs, dates, and the text typed into the stock and fund search), status codes, and token counts, not record contents. Delete them sooner with `gcloud logging logs delete run.googleapis.com%2Frequests --project <project>` (and `run.googleapis.com%2Fstderr`), which removes all of that log |
-| Gemini API, paid tier | 55 days for abuse monitoring; 30 days for calls grounded with Google Search (product lookups), which cannot be turned off | Cannot be deleted on request; not used for training ([abuse monitoring](https://ai.google.dev/gemini-api/docs/usage-policies), [zero data retention](https://ai.google.dev/gemini-api/docs/zdr)) |
+| OpenRouter, and Google Vertex AI behind it | Every request requires a zero-retention endpoint and denies data collection. OpenRouter keeps request metadata (time, model, tokens, cost), and prompt logging must stay off in its account settings. Product lookups also send the search to Exa | Cannot be recalled once sent; not used for training ([OpenRouter zero data retention](https://openrouter.ai/docs/guides/features/zdr)) |
 
 ### Private cloud does not mean risk-free
 
@@ -566,8 +566,8 @@ Agents should request capabilities, not hard-code themselves to one provider or 
 
 The code stays provider-independent, but the initial deployment uses one provider:
 
-- **Initial:** `gemini-4-hydrogen` on the paid Gemini API tier, the same model the CFO uses. `gemini-2.5-flash` was shut down on 2026-12-01.
-- **Meal photos (from 2026-12-10):** `gemini-4-neon`, the stronger model, because reading a plate from a photo is the hardest task. On a test plate it judged portions a little more finely, for about 2.4 times the cost ($0.023 against $0.0097) and 17 seconds against 10. Every other task stays on `gemini-4-hydrogen`.
+- **Default:** `google/gemini-4-hydrogen` through OpenRouter (from 2026-12-25; the Gemini API before that), the same model the CFO uses. `OPENROUTER_MODEL` overrides it per service. No request falls back to another provider.
+- **Meal photos (from 2026-12-10):** `google/gemini-4-neon`, the stronger model, because reading a plate from a photo is the hardest task. On a test plate it judged portions a little more finely, for about 2.4 times the cost ($0.023 against $0.0097) and 17 seconds against 10. Every other task stays on `gemini-4-hydrogen`.
 - **Later, only if justified:** Apple on-device Foundation Models, local open-weight models, or other hosted providers.
 
 Model availability, names, pricing, and provider retention policies change. Verify current documentation before selecting or changing a model.
@@ -588,7 +588,7 @@ Turn it into a separate component only if several providers or services actually
 
 #### SELFMAX model calls
 
-Every task is registered in `app/platform/model.py` with its data class, output-token cap, and model when it is not the default (`gemini-4-hydrogen`; `gemini-4-neon` for meal photos). Low thinking is used throughout. Cost is counted at each model's own price, and a model without a listed price is counted at the highest one.
+Every task is registered in `app/platform/model.py` with its data class, output-token cap, and model when it is not the default (`gemini-4-hydrogen`; `gemini-4-neon` for meal photos). Low thinking is used throughout. Cost is what OpenRouter reports for the call; before a call the worst case is counted at $3 per million input and $15 per million output tokens, which is also the most a request may be routed at.
 
 | Task | Data class | What Gemini receives | Output tokens (incl. thinking) |
 |---|---|---|---|
@@ -599,7 +599,7 @@ Every task is registered in `app/platform/model.py` with its data class, output-
 | `skin.routine_check` | B | Only when the user taps "Check with Gemini": the current routines' product names, key ingredients and weekdays, and the conflicts the fixed rules already found. No brands, record IDs, check-ins, or photos. Findings naming a product not in the routines are dropped | 1,024 |
 | `skin.ingredient_explain` | A | Only when the user taps "Explain" for a key ingredient the built-in guide does not cover: that one ingredient's name without its strength, which says nothing about the user. The explanation is saved in `skin_ingredients`, so each ingredient is sent once | 1,024 |
 | `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged. Runs on `gemini-4-neon` | 2,048 |
-| `skin.product_lookup` | A | Only when the user taps "Find ingredients": the product name and optional brand they typed. The only task allowed Google Search (grounding); it returns plain-text notes and the sites it used | 2,048 |
+| `skin.product_lookup` | A | Only when the user taps "Find ingredients": the product name and optional brand they typed. The only task allowed web search; it returns plain-text notes and the sites it used | 2,048 |
 | `skin.product_notes` | A | The notes `skin.product_lookup` just returned, with the name and brand, to turn them into a draft of name, brand, and key ingredients. A separate call because the model skips searching when asked for structured output | 1,024 |
 | `skin.product_photo` | B | Only when the user picks "From a photo": one photo of a product's packaging, re-encoded like meal photos, to read its name, brand, and key ingredients. Not stored or logged | 1,024 |
 
@@ -612,7 +612,7 @@ Limits are counted per UTC day and month in the `platform_model_usage` Firestore
 
 Measured on 2026-12-02: a meal estimate is about 690 input and 375–500 output tokens, about $0.004–0.005, so 4 meals a day costs about ₹45 a month. A photo estimate on `gemini-4-hydrogen` was about 1,850 input and 520–610 output tokens, about $0.007. Since the model can ask questions, a busy plate needs 900–1,200 output tokens, and two photo estimates failed on 2026-12-09 and 2026-12-10 when they hit the old 1,024 cap; meal tasks now allow 2,048. Measured on 2026-12-10 with `gemini-4-neon`: about 1,960 input and 1,170 output tokens, about $0.023, in about 17 seconds, so 3 photo meals a day cost about ₹175 a month. The client waits up to 60 seconds for a reply. A next-step suggestion is about 440 input and 350 output tokens, about $0.003. Every image passes through `app/platform/images.py` inside `call_model()`, so no caller can send one with metadata. The worst-case check counts an image as 3,000 input tokens. A refused or failed estimate falls back to entering the meal by hand.
 
-Google Search grounding is counted at $14 per 1,000 search queries (any free allowance is ignored), and the worst case reserves 3 queries, so a product lookup reserves about $0.06 and the daily cost limit allows a few lookups a day. Lookups and photo reads only fill in a draft the user checks; if one is refused or fails, the ingredients are entered by hand.
+Product lookups use OpenRouter's web plugin (Exa, up to three results), and the worst case reserves $0.04 for it. Lookups and photo reads only fill in a draft the user checks; if one is refused or fails, the ingredients are entered by hand.
 
 ### Model selection principles
 
@@ -783,7 +783,7 @@ These are preferred directions, not a requirement to introduce every technology 
 | Finance database | Preserve existing Firestore |
 | Data migrations | Versioned scripts for changes to Firestore document shapes |
 | API contracts | Pydantic schemas; OpenAPI generated by FastAPI |
-| Model calls | Paid Gemini API through `call_model()` |
+| Model calls | Gemini through OpenRouter, in `call_model()` |
 | Local inference | Deferred |
 | Photographs | Private Apple Photos album; not uploaded |
 | Deployment | Docker image on Cloud Run; minimum instances 0, maximum 1–2 |
@@ -808,7 +808,7 @@ Start with straightforward HTTP APIs and a modular platform. Add background queu
 - **Cloud Run:** minimum instances 0, so the service scales to zero when idle; maximum instances 1–2, so heavy traffic or a bug cannot run up a large bill. A short cold start on the first request is acceptable.
 - **Firestore:** personal-scale usage is expected to stay within the free daily quota.
 - **Cloud Scheduler:** weekly summaries and other recurring jobs.
-- **Gemini API, paid tier:** expected to be the main cost. `gemini-4-hydrogen` is $1.50 per million input tokens and $7.50 per million output tokens (`gemini-4-neon`, for meal photos, is $3 and $15), and thinking tokens are billed as output, so calls set the lowest thinking level that does the job (`low` for extraction and classification).
+- **Gemini through OpenRouter:** expected to be the main cost. `gemini-4-hydrogen` is $1.50 per million input tokens and $7.50 per million output tokens (`gemini-4-neon`, for meal photos, is $3 and $15), and thinking tokens are billed as output, so calls set the lowest thinking level that does the job (`low` for extraction and classification).
 - **Phone access:** Shortcuts call the HTTPS endpoint with a private access token, as the CFO already does. No VPN, VM, or always-on machine.
 - **Photographs:** stay on the user's devices, so there is no storage cost.
 
@@ -828,7 +828,7 @@ Monitoring:
 - A monthly per-task token and cost total from the `call_model()` logs.
 - Review the bill once a month, and whenever an alert fires.
 
-If costs spike: disable the Gemini API key, rotate the Shortcuts access tokens, then investigate the logs.
+If costs spike: disable the OpenRouter keys, rotate the Shortcuts access tokens, then investigate the logs.
 
 Free-tier limits and prices change. Check the current Google Cloud and Gemini pricing pages before relying on them.
 
@@ -840,7 +840,7 @@ The roadmap is sequential and conditional. Do not start all workstreams at once.
 
 - Create the `selfmax` repository with the module layout and automated boundary checks.
 - Document the Finance API integration and authentication contract.
-- Confirm the CFO's Gemini API key is on the paid tier.
+- Confirm each service's OpenRouter key has a credit limit, and that prompt logging is off in the OpenRouter account.
 - Estimate monthly Gemini cost (tokens per call × expected calls per day) using current pricing.
 - Define agent manifests, health checks, and common response formats.
 - Define recommendation and action schemas.
@@ -983,7 +983,7 @@ Daily opens alone do not prove value. Measure whether SELFMAX improves decisions
 
 - Hosting: one Cloud Run service in a dedicated SELFMAX Google Cloud project; no always-on machine.
 - Database: Firestore.
-- Model provider: paid Gemini API.
+- Model provider: Gemini through OpenRouter.
 - Background jobs: Cloud Scheduler.
 - Budget: under ₹500/month for SELFMAX and the CFO together, except the CFO's deliberately always-on instance (see [Hosting and cost](#hosting-and-cost)).
 - Sign-in: one private access token, exchanged for an httpOnly session cookie (the CFO's pattern); Shortcuts send it as a header. Firebase Authentication is deferred until there is a need for it.

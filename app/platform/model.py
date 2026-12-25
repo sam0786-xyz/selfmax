@@ -6,19 +6,21 @@ calls and cost, counted at its worst case. After it: output is validated
 against the task's schema, and usage is recorded. Logs hold token counts and
 cost only, never prompts or outputs.
 
-Tasks registered with search may use Google Search (search_text). The model
+Tasks registered with search may use web search (search_text). The model
 rarely searches when asked for structured output, so those calls return plain
 text; turn it into structured data with a second, ordinary call_model task.
 """
 
+import base64
+import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from urllib.parse import urlsplit
 
-from google import genai
+import httpx
 from google.cloud import firestore as fs
-from google.genai import types
 from pydantic import BaseModel, ValidationError
 
 from app.platform import config, firestore, images
@@ -38,12 +40,13 @@ class DataClass(StrEnum):
 class Task:
     data_class: DataClass
     max_output_tokens: int  # includes thinking tokens
-    search: bool = False  # may use Google Search; only through search_text
-    model: str | None = None  # None: config.GEMINI_MODEL
+    search: bool = False  # may use web search; only through search_text
+    model: str | None = None  # None: config.OPENROUTER_MODEL
 
 
 # Reading a plate from a photo is the hardest task, so it gets the stronger model.
-PHOTO_MODEL = "gemini-4-neon"
+PHOTO_MODEL = "google/gemini-4-neon"
+
 
 # Meal tasks allow 2,048 tokens: a plate of many items with questions ran past 1,024 and was cut off.
 TASKS = {
@@ -59,24 +62,13 @@ TASKS = {
     "skin.product_photo": Task(DataClass.PERSONAL, max_output_tokens=1024),  # a photo of a product's packaging
 }
 
-# Approved processors: SELFMAX sends no Class C data to Gemini.
-GEMINI_DATA_CLASSES = {DataClass.LOW, DataClass.PERSONAL}
+# Approved processors: SELFMAX sends no Class C data to OpenRouter.
+OPENROUTER_DATA_CLASSES = {DataClass.LOW, DataClass.PERSONAL}
 
-# USD per input and output token; thinking tokens are billed as output. A model not listed is
-# counted at the highest price listed, so the limits stay safe.
-PRICES = {
-    "gemini-4-hydrogen": (1.50 / 1_000_000, 7.50 / 1_000_000),
-    "gemini-4-neon": (3.00 / 1_000_000, 15.00 / 1_000_000),
-}
-
-
-def prices(model_name: str) -> tuple[float, float]:
-    return PRICES.get(model_name, max(PRICES.values()))
-
-
-IMAGE_WORST_TOKENS = 3000  # an image counted generously for the worst-case check
-SEARCH_USD_PER_QUERY = 14 / 1000  # Google Search grounding, counted at the paid rate (ignoring any free allowance)
-SEARCH_WORST_QUERIES = 3
+# Conservative preflight bounds for custom models. Reported OpenRouter charges take precedence.
+INPUT_USD, OUTPUT_USD = 3e-6, 15e-6
+IMAGE_WORST_TOKENS = 3000
+SEARCH_ALLOWANCE = 0.04
 
 DAILY_CALLS, DAILY_USD = 40, 0.20
 MONTHLY_CALLS, MONTHLY_USD = 600, 3.00
@@ -111,17 +103,10 @@ class UsageLedger:
         batch.commit()
 
 
-_client: genai.Client | None = None
-
-
-def get_client() -> genai.Client | None:
-    global _client
-    if _client is None and config.GEMINI_API_KEY:
-        _client = genai.Client(
-            api_key=config.GEMINI_API_KEY,
-            http_options=types.HttpOptions(timeout=60_000, retry_options=types.HttpRetryOptions(attempts=2)),
-        )
-    return _client
+def get_client() -> httpx.Client | None:
+    if not config.OPENROUTER_API_KEY:
+        return None
+    return httpx.Client(headers={"Authorization": f"Bearer {config.OPENROUTER_API_KEY}"}, timeout=60)
 
 
 def get_ledger() -> UsageLedger:
@@ -141,7 +126,7 @@ def call_model[T: BaseModel](task_name: str, system: str, prompt: str, schema: t
 
 
 def search_text(task_name: str, system: str, prompt: str) -> tuple[str, str, list[str]]:
-    """Run a search task: the model may use Google Search. Returns its plain-text
+    """Run a search task: the model may use web search. Returns its plain-text
     answer, the model name, and the sites the answer was grounded on (names such
     as "example.com", not links; empty if it did not search). Raises ModelUnavailable."""
     if not TASKS[task_name].search:
@@ -153,25 +138,44 @@ def _call(
     task_name: str, system: str, prompt: str, schema: type[BaseModel] | None, image: bytes | None, search: bool
 ) -> tuple[str, str, list[str]]:
     task = TASKS[task_name]
-    if task.data_class not in GEMINI_DATA_CLASSES:
+    if task.data_class not in OPENROUTER_DATA_CLASSES:
         raise ModelUnavailable("not_approved")
     if image is not None:
         image = images.clean_jpeg(image)
-    client = get_client()
-    if client is None:
+    if not config.OPENROUTER_API_KEY:
         raise ModelUnavailable("not_configured")
-    model_name = task.model or config.GEMINI_MODEL
-    input_usd, output_usd = prices(model_name)
+    model_name = task.model or config.OPENROUTER_MODEL
+    content = [{"type": "text", "text": prompt}]
+    if image is not None:
+        encoded = base64.b64encode(image).decode("ascii")
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}})
+    payload = {
+        "model": model_name,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+        "max_tokens": task.max_output_tokens,
+        "reasoning": {"effort": "low"},  # thinking is billed as output
+        "provider": {"zdr": True, "data_collection": "deny", "require_parameters": True, "allow_fallbacks": False,
+                     "max_price": {"prompt": 3, "completion": 15}},
+    }
+    if schema:
+        # Some tasks have optional fields. Enforce the full schema locally even if generation is non-strict.
+        payload["response_format"] = {
+            "type": "json_schema", "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema(), "strict": False},
+        }
+    if search:
+        payload["plugins"] = [{"id": "web", "engine": "exa", "max_results": 3}]
 
     now = datetime.now(UTC)
     day, month = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m")
     ledger = get_ledger()
     daily, monthly = ledger.totals(day, month)
     # Worst case: a token per character of input, and every output token used.
-    worst_input = len(system + prompt) + (IMAGE_WORST_TOKENS if image is not None else 0)
-    worst_usd = worst_input * input_usd + task.max_output_tokens * output_usd
+    worst_input = len((system + prompt + json.dumps(payload.get("response_format"))).encode())
+    if image is not None:
+        worst_input += IMAGE_WORST_TOKENS
+    worst_usd = worst_input * INPUT_USD + task.max_output_tokens * OUTPUT_USD
     if search:
-        worst_usd += SEARCH_WORST_QUERIES * SEARCH_USD_PER_QUERY
+        worst_usd += SEARCH_ALLOWANCE
     if (
         daily.calls >= DAILY_CALLS
         or monthly.calls >= MONTHLY_CALLS
@@ -183,31 +187,28 @@ def _call(
 
     cost_usd = 0.0
     try:
-        response = client.models.generate_content(
-            model=model_name,
-            contents=[types.Part.from_bytes(data=image, mime_type="image/jpeg"), prompt] if image is not None else prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system,
-                max_output_tokens=task.max_output_tokens,
-                thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
-                **({"tools": [types.Tool(google_search=types.GoogleSearch())]} if search else {}),
-                **({"response_mime_type": "application/json", "response_json_schema": schema.model_json_schema()} if schema else {}),
-            ),
-        )
-        usage = response.usage_metadata
-        input_tokens = usage.prompt_token_count or 0
-        output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
-        grounding = response.candidates[0].grounding_metadata if search and response.candidates else None
-        queries = len(grounding.web_search_queries or []) if grounding else 0
-        cost_usd = input_tokens * input_usd + output_tokens * output_usd + queries * SEARCH_USD_PER_QUERY
-        logger.info(
-            "model task=%s model=%s input_tokens=%d output_tokens=%d search_queries=%d cost_usd=%.5f",
-            task_name, model_name, input_tokens, output_tokens, queries, cost_usd,
-        )
-        sources = [c.web.title for c in (grounding.grounding_chunks or []) if c.web and c.web.title] if grounding else []
-        return response.text or "", model_name, list(dict.fromkeys(sources))
+        with get_client() as client:
+            response = client.post("https://openrouter.ai/api/v1/chat/completions", json=payload)
+            response.raise_for_status()
+            result = response.json()
+        usage = result.get("usage") or {}
+        cost_usd = worst_usd if usage.get("cost") is None else max(0, float(usage["cost"]))
+        logger.info("model task=%s model=%s cost_usd=%.5f", task_name, model_name, cost_usd)
+        choice = result["choices"][0]
+        message = choice["message"]
+        if choice.get("finish_reason") != "stop" or not isinstance(message.get("content"), str):
+            raise ModelUnavailable("invalid_output")
+        sources = []
+        if search:
+            for annotation in message.get("annotations") or []:
+                host = urlsplit(annotation.get("url_citation", {}).get("url", "")).hostname
+                if host and host not in sources:
+                    sources.append(host)
+        return message["content"], model_name, sources
+    except ModelUnavailable:
+        raise
     except Exception as error:
         logger.warning("model task=%s failed: %s", task_name, type(error).__name__)
-        raise ModelUnavailable("failed")
+        raise ModelUnavailable("failed") from None
     finally:
         ledger.record(day, month, cost_usd)
