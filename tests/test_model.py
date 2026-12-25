@@ -1,3 +1,4 @@
+import base64
 import logging
 from io import BytesIO
 from types import SimpleNamespace
@@ -18,14 +19,23 @@ class Answer(BaseModel):
 class FakeClient:
     def __init__(self, text='{"value": 7}', error=None):
         self.text, self.error, self.calls = text, error, []
-        self.models = self
+        self.sources = []
 
-    def generate_content(self, **kwargs):
-        self.calls.append(kwargs)
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def post(self, url, json):
+        assert url == "https://openrouter.ai/api/v1/chat/completions"
+        self.calls.append(json)
         if self.error:
             raise self.error
-        usage = SimpleNamespace(prompt_token_count=1000, candidates_token_count=100, thoughts_token_count=300)
-        return SimpleNamespace(text=self.text, usage_metadata=usage)
+        annotations = [{"url_citation": {"url": "https://" + host + "/product"}} for host in self.sources]
+        message = {"content": self.text, "annotations": annotations}
+        data = {"choices": [{"message": message, "finish_reason": "stop"}], "usage": {"cost": 0.009}}
+        return SimpleNamespace(json=lambda: data, raise_for_status=lambda: None)
 
 
 class MemoryLedger:
@@ -44,7 +54,8 @@ def fake(monkeypatch):
     client, ledger = FakeClient(), MemoryLedger()
     monkeypatch.setattr(model, "get_client", lambda: client)
     monkeypatch.setattr(model, "get_ledger", lambda: ledger)
-    monkeypatch.setattr(config, "GEMINI_MODEL", "test-model")
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(config, "OPENROUTER_MODEL", "test-model")
     return SimpleNamespace(client=client, ledger=ledger)
 
 
@@ -60,28 +71,26 @@ def test_returns_validated_output_and_records_cost(fake, caplog):
     assert model_name == "test-model"
     sent = fake.client.calls[0]
     assert sent["model"] == "test-model"
-    assert sent["contents"] == "my secret meal"
-    assert sent["config"].max_output_tokens == 2048
-    assert sent["config"].system_instruction == "system text"
-    assert sent["config"].thinking_config.thinking_level == "LOW"
-    # 1000 input tokens; 100 output + 300 thinking, billed as output. A model without a listed
-    # price is counted at the highest listed price.
-    assert fake.ledger.recorded == [pytest.approx(1000 * 3e-6 + 400 * 15e-6)]
+    assert sent["messages"][1]["content"][0]["text"] == "my secret meal"
+    assert sent["max_tokens"] == 2048
+    assert sent["messages"][0]["content"] == "system text"
+    assert sent["response_format"]["json_schema"]["schema"] == Answer.model_json_schema()
+    assert sent["reasoning"] == {"effort": "low"}
+    assert sent["provider"]["zdr"] and sent["provider"]["data_collection"] == "deny"
+    assert not sent["provider"]["allow_fallbacks"]
+    assert fake.ledger.recorded == [pytest.approx(0.009)]
     assert "my secret meal" not in caplog.text
     assert "cost_usd=0.00900" in caplog.text
 
 
-def test_photo_task_uses_its_own_model_at_its_price(fake, monkeypatch):
+def test_photo_task_uses_configured_model(fake):
     _, photo_model = call_model("body.meal_photo_estimate", "system", "No note.", Answer, image=jpeg_with_location())
-    assert photo_model == fake.client.calls[0]["model"] == model.PHOTO_MODEL == "gemini-4-neon"
-    assert fake.ledger.recorded[-1] == pytest.approx(1000 * 3e-6 + 400 * 15e-6)
-    monkeypatch.setattr(config, "GEMINI_MODEL", "gemini-4-hydrogen")
-    assert call()[1] == "gemini-4-hydrogen"  # text tasks keep the configured model
-    assert fake.ledger.recorded[-1] == pytest.approx(1000 * 1.5e-6 + 400 * 7.5e-6)
+    assert photo_model == fake.client.calls[0]["model"] == "test-model"
+    assert fake.ledger.recorded == [pytest.approx(0.009)]
 
 
 def test_unconfigured(monkeypatch):
-    monkeypatch.setattr(model, "get_client", lambda: None)
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", None)
     with pytest.raises(ModelUnavailable) as raised:
         call()
     assert raised.value.reason == "not_configured"
@@ -140,17 +149,18 @@ def jpeg_with_location() -> bytes:
 def test_image_is_cleaned_before_it_is_sent(fake):
     call_model("body.meal_photo_estimate", "system", "No note.", Answer, image=jpeg_with_location())
 
-    part, prompt = fake.client.calls[0]["contents"]
-    assert prompt == "No note."
-    assert part.inline_data.mime_type == "image/jpeg"
-    sent = Image.open(BytesIO(part.inline_data.data))
+    prompt, part = fake.client.calls[0]["messages"][1]["content"]
+    assert prompt["text"] == "No note."
+    url = part["image_url"]["url"]
+    assert url.startswith("data:image/jpeg;base64,")
+    sent = Image.open(BytesIO(base64.b64decode(url.split(",")[1])))
     assert sent.size == (1024, 512)
     assert dict(sent.getexif()) == {}
 
 
 def test_image_counts_toward_the_worst_case(fake):
     # Room for a text call but not for the image allowance on top.
-    input_usd, output_usd = model.prices(model.PHOTO_MODEL)
+    input_usd, output_usd = model.INPUT_USD, model.OUTPUT_USD
     text_worst = len("systemNo note.") * input_usd + 2048 * output_usd
     fake.ledger.daily = Usage(cost_usd=model.DAILY_USD - text_worst - 0.001)
     call_model("body.meal_photo_estimate", "system", "No note.", Answer)
@@ -165,33 +175,28 @@ def test_unreadable_image_is_refused_before_anything_else(fake):
     assert fake.ledger.recorded == []
 
 
-class SearchClient(FakeClient):
-    """A grounded plain-text reply, with the queries run and the sites used."""
-
-    def generate_content(self, **kwargs):
-        response = super().generate_content(**kwargs)
-        web = [SimpleNamespace(web=SimpleNamespace(title=t)) for t in ("example.com", "shop.example", "example.com")]
-        grounding = SimpleNamespace(web_search_queries=["q1", "q2"], grounding_chunks=web)
-        response.candidates = [SimpleNamespace(grounding_metadata=grounding)]
-        response.text = "Example Serum by Example: Niacinamide 10%"
-        return response
-
-
-def test_search_text_uses_google_search_without_a_schema(fake, monkeypatch):
-    client = SearchClient()
-    monkeypatch.setattr(model, "get_client", lambda: client)
-
-    text, model_name, sources = model.search_text("skin.product_lookup", "system text", "Example Serum")
-
-    assert (text, model_name, sources) == ("Example Serum by Example: Niacinamide 10%", "test-model", ["example.com", "shop.example"])
-    sent = client.calls[0]["config"]
-    assert sent.tools[0].google_search is not None
-    assert sent.response_json_schema is None  # the model rarely searches when asked for structured output
-    # tokens as before, plus 2 search queries at $14 per 1000
-    assert fake.ledger.recorded == [pytest.approx(1000 * 3e-6 + 400 * 15e-6 + 2 * 0.014)]
+def test_search_text_has_sources_and_no_schema(fake):
+    fake.client.text = "Example serum"
+    fake.client.sources = ["example.com", "shop.example", "example.com"]
+    result = model.search_text("skin.product_lookup", "system text", "Example Serum")
+    assert result == ("Example serum", "test-model", ["example.com", "shop.example"])
+    sent = fake.client.calls[0]
+    assert sent["plugins"][0]["id"] == "web"
+    assert "response_format" not in sent
+    assert fake.ledger.recorded == [pytest.approx(0.009)]
 
 
 def test_search_only_for_search_tasks(fake):
     with pytest.raises(ModelUnavailable) as raised:
         model.search_text("body.meal_estimate", "system", "prompt")
     assert raised.value.reason == "not_approved"
+
+
+def test_fields_with_a_default_are_still_asked_for(fake):
+    class Draft(BaseModel):
+        found: bool
+        items: list[str] = []
+
+    fake.client.text = '{"found": true}'
+    assert call_model("body.meal_estimate", "system", "x", Draft)[0] == Draft(found=True)
+    assert fake.client.calls[0]["response_format"]["json_schema"]["schema"]["required"] == ["found", "items"]

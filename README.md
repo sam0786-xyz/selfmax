@@ -66,7 +66,7 @@ Open <http://localhost:8000> and sign in with the token. Locally:
 
 - **Finance** shows as unavailable, because the CFO client gets its ID token from the Cloud Run metadata server.
 - **Stored data** (workouts, meals, skin, growth) needs Firestore. Run `gcloud auth application-default login` and set `GOOGLE_CLOUD_PROJECT`, or those cards show as unavailable.
-- **Gemini features** need `GEMINI_API_KEY`. Without it, meals and products are entered by hand.
+- **Gemini features** need `OPENROUTER_API_KEY`. Without it, meals and products are entered by hand.
 
 CI runs ruff, import-linter, and pytest, and builds the dashboard. Every change goes through a pull request.
 
@@ -85,6 +85,6 @@ CI runs ruff, import-linter, and pytest, and builds the dashboard. Every change 
 | `SELFMAX_ACCESS_TOKEN` | Private access token for the dashboard and Shortcuts. Without it, every private endpoint returns `503`. |
 | `CFO_BASE_URL` | Personal CFO base URL |
 | `CFO_AUDIENCE` | ID-token audience; must equal the CFO's `SELFMAX_AUDIENCE` |
-| `GEMINI_API_KEY` | Paid-tier Gemini key, used only through `call_model()`: meal estimates and rechecks, product lookups, skin summaries, routine checks, and growth suggestions. Without it, these are unavailable and entries are made by hand. |
-| `GEMINI_MODEL` | Optional; defaults to `gemini-4-hydrogen`. Meal photos always use `gemini-4-neon` (set in `app/platform/model.py`). |
+| `OPENROUTER_API_KEY` | OpenRouter key, used only through `call_model()` to reach Gemini: meal estimates and rechecks, product lookups, skin summaries, routine checks, and growth suggestions. Without it, these are unavailable and entries are made by hand. |
+| `OPENROUTER_MODEL` | Optional; defaults to `google/gemini-4-hydrogen` for every task, meal photos included. |
 | `GOOGLE_CLOUD_PROJECT` | Firestore project, for local runs (Cloud Run sets it) |
