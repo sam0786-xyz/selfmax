@@ -539,22 +539,25 @@ export function WorkoutForm({
   // Finishing a set today starts the rest before the next one.
   function updateSets(index: number, sets: SetEntry[]) {
     const old = entries[index].sets;
-    const justDone = sets.length === old.length && sets.some((s, i) => setDone(s) && !setDone(old[i]));
+    if (sets.length === old.length && sets.some((s, i) => setDone(s) && !setDone(old[i]))) startRest(index, sets);
+    update(index, { sets });
+  }
+
+  function startRest(index: number, sets: SetEntry[]) {
     const more = !sets.every(setDone) || entries.some((e, i) => i !== index && !entryDone(e));
-    if (justDone && more && performedOn === today()) {
+    if (more && performedOn === today()) {
       setRestUntil(Date.now() + (listed.get(entries[index].name)?.rest_seconds || DEFAULT_REST) * 1000);
     }
-    update(index, { sets });
   }
 
   const changeSet = (index: number, i: number, changes: Partial<SetEntry>) =>
     updateSets(index, entries[index].sets.map((s, j) => (j === i ? { ...s, ...changes } : s)));
 
   // One tap logs a set as planned. For a range that is last time's reps at the same weight, or the
-  // low end; a second tap clears it.
+  // low end. Reps already entered are never changed: the tap then only restarts the rest.
   function tick(index: number, i: number, p: ExerciseProgress | undefined) {
     const set = entries[index].sets[i];
-    if (setDone(set)) return changeSet(index, i, { reps: "" });
+    if (setDone(set)) return startRest(index, entries[index].sets);
     const repeat = set.target.includes("–") && p && Number(set.kg) === p.last_top_weight_kg;
     changeSet(index, i, { reps: repeat ? String(p.last_top_reps[0]) : String(parseInt(set.target, 10)) });
   }
@@ -731,7 +734,7 @@ export function WorkoutForm({
           {planned && planned.label === selected
             ? !edited && (
                 <>
-                  <p className="muted small">Tap ✓ to log a set as planned, or enter the reps you did. Change anything.</p>
+                  <p className="muted small">Tap ✓ to log a set as planned, or enter the reps you did. To undo a set, clear its reps.</p>
                   {planned.notes.map((note) => (
                     <p key={note} className="muted small">
                       {note}
