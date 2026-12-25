@@ -567,7 +567,7 @@ Agents should request capabilities, not hard-code themselves to one provider or 
 The code stays provider-independent, but the initial deployment uses one provider:
 
 - **Default:** `google/gemini-4-hydrogen` through OpenRouter (from 2026-12-25; the Gemini API before that), the same model the CFO uses. `OPENROUTER_MODEL` overrides it per service. No request falls back to another provider.
-- **Meal photos (from 2026-12-10):** `google/gemini-4-neon`, the stronger model, because reading a plate from a photo is the hardest task. On a test plate it judged portions a little more finely, for about 2.4 times the cost ($0.023 against $0.0097) and 17 seconds against 10. Every other task stays on `gemini-4-hydrogen`.
+- **Meal photos:** the same model. `gemini-4-neon` read them from 2026-12-10 to 2026-12-25, judging portions a little more finely for about 2.4 times the cost, but OpenRouter refuses it and `google/gemini-helium` ("Model is banned", 2026-12-25).
 - **Later, only if justified:** Apple on-device Foundation Models, local open-weight models, or other hosted providers.
 
 Model availability, names, pricing, and provider retention policies change. Verify current documentation before selecting or changing a model.
@@ -588,7 +588,7 @@ Turn it into a separate component only if several providers or services actually
 
 #### SELFMAX model calls
 
-Every task is registered in `app/platform/model.py` with its data class, output-token cap, and model when it is not the default (`gemini-4-hydrogen`; `gemini-4-neon` for meal photos). Low thinking is used throughout. Cost is what OpenRouter reports for the call; before a call the worst case is counted at $3 per million input and $15 per million output tokens, which is also the most a request may be routed at.
+Every task is registered in `app/platform/model.py` with its data class and output-token cap. Low thinking is used throughout. Cost is what OpenRouter reports for the call; before a call the worst case is counted at $3 per million input and $15 per million output tokens, which is also the most a request may be routed at.
 
 | Task | Data class | What Gemini receives | Output tokens (incl. thinking) |
 |---|---|---|---|
@@ -598,7 +598,7 @@ Every task is registered in `app/platform/model.py` with its data class, output-
 | `skin.summary` | B | Only when the user taps "Summarise": the last 28 skin check-ins (date, overall rating, concern levels, note, whether it was a reaction and the suspected product names), the current routines' product names, key ingredients and weekdays, and the computed comparisons. No photos (only whether some were taken is stored, and it is not sent), brands, or record IDs | 1,024 |
 | `skin.routine_check` | B | Only when the user taps "Check with Gemini": the current routines' product names, key ingredients and weekdays, and the conflicts the fixed rules already found. No brands, record IDs, check-ins, or photos. Findings naming a product not in the routines are dropped | 1,024 |
 | `skin.ingredient_explain` | A | Only when the user taps "Explain" for a key ingredient the built-in guide does not cover: that one ingredient's name without its strength, which says nothing about the user. The explanation is saved in `skin_ingredients`, so each ingredient is sent once | 1,024 |
-| `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged. Runs on `gemini-4-neon` | 2,048 |
+| `body.meal_photo_estimate` | B | One meal photo, re-encoded by the server as a JPEG of at most 1,024 px with no metadata (no EXIF, GPS location, XMP, or colour profile), plus the user's optional note. The photo is not stored or logged. | 2,048 |
 | `skin.product_lookup` | A | Only when the user taps "Find ingredients": the product name and optional brand they typed. The only task allowed web search; it returns plain-text notes and the sites it used | 2,048 |
 | `skin.product_notes` | A | The notes `skin.product_lookup` just returned, with the name and brand, to turn them into a draft of name, brand, and key ingredients. A separate call because the model skips searching when asked for structured output | 1,024 |
 | `skin.product_photo` | B | Only when the user picks "From a photo": one photo of a product's packaging, re-encoded like meal photos, to read its name, brand, and key ingredients. Not stored or logged | 1,024 |
@@ -808,7 +808,7 @@ Start with straightforward HTTP APIs and a modular platform. Add background queu
 - **Cloud Run:** minimum instances 0, so the service scales to zero when idle; maximum instances 1–2, so heavy traffic or a bug cannot run up a large bill. A short cold start on the first request is acceptable.
 - **Firestore:** personal-scale usage is expected to stay within the free daily quota.
 - **Cloud Scheduler:** weekly summaries and other recurring jobs.
-- **Gemini through OpenRouter:** expected to be the main cost. `gemini-4-hydrogen` is $1.50 per million input tokens and $7.50 per million output tokens (`gemini-4-neon`, for meal photos, is $3 and $15), and thinking tokens are billed as output, so calls set the lowest thinking level that does the job (`low` for extraction and classification).
+- **Gemini through OpenRouter:** expected to be the main cost. `google/gemini-4-hydrogen` is $1.50 per million input tokens and $7.50 per million output tokens, and thinking tokens are billed as output, so calls set the lowest thinking level that does the job (`low` for extraction and classification).
 - **Phone access:** Shortcuts call the HTTPS endpoint with a private access token, as the CFO already does. No VPN, VM, or always-on machine.
 - **Photographs:** stay on the user's devices, so there is no storage cost.
 

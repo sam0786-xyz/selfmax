@@ -83,9 +83,9 @@ def test_returns_validated_output_and_records_cost(fake, caplog):
     assert "cost_usd=0.00900" in caplog.text
 
 
-def test_meal_photos_use_the_stronger_model(fake):
+def test_photo_task_uses_configured_model(fake):
     _, photo_model = call_model("body.meal_photo_estimate", "system", "No note.", Answer, image=jpeg_with_location())
-    assert photo_model == fake.client.calls[0]["model"] == model.PHOTO_MODEL
+    assert photo_model == fake.client.calls[0]["model"] == "test-model"
     assert fake.ledger.recorded == [pytest.approx(0.009)]
 
 
@@ -190,3 +190,13 @@ def test_search_only_for_search_tasks(fake):
     with pytest.raises(ModelUnavailable) as raised:
         model.search_text("body.meal_estimate", "system", "prompt")
     assert raised.value.reason == "not_approved"
+
+
+def test_fields_with_a_default_are_still_asked_for(fake):
+    class Draft(BaseModel):
+        found: bool
+        items: list[str] = []
+
+    fake.client.text = '{"found": true}'
+    assert call_model("body.meal_estimate", "system", "x", Draft)[0] == Draft(found=True)
+    assert fake.client.calls[0]["response_format"]["json_schema"]["schema"]["required"] == ["found", "items"]

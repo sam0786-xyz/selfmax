@@ -41,17 +41,12 @@ class Task:
     data_class: DataClass
     max_output_tokens: int  # includes thinking tokens
     search: bool = False  # may use web search; only through search_text
-    model: str | None = None  # None: config.OPENROUTER_MODEL
-
-
-# Reading a plate from a photo is the hardest task, so it gets the stronger model.
-PHOTO_MODEL = "google/gemini-4-neon"
 
 
 # Meal tasks allow 2,048 tokens: a plate of many items with questions ran past 1,024 and was cut off.
 TASKS = {
     "body.meal_estimate": Task(DataClass.PERSONAL, max_output_tokens=2048),
-    "body.meal_photo_estimate": Task(DataClass.PERSONAL, max_output_tokens=2048, model=PHOTO_MODEL),
+    "body.meal_photo_estimate": Task(DataClass.PERSONAL, max_output_tokens=2048),
     "body.meal_recheck": Task(DataClass.PERSONAL, max_output_tokens=2048),  # a corrected meal draft as text, no photo
     "growth.next_steps": Task(DataClass.PERSONAL, max_output_tokens=1024),
     "skin.summary": Task(DataClass.PERSONAL, max_output_tokens=1024),
@@ -134,6 +129,15 @@ def search_text(task_name: str, system: str, prompt: str) -> tuple[str, str, lis
     return _call(task_name, system, prompt, None, None, search=True)
 
 
+def _json_schema(schema: type[BaseModel]) -> dict:
+    """The model's schema with every field required: it leaves out fields that have a default."""
+    result = schema.model_json_schema()
+    for part in (result, *result.get("$defs", {}).values()):
+        if "properties" in part:
+            part["required"] = list(part["properties"])
+    return result
+
+
 def _call(
     task_name: str, system: str, prompt: str, schema: type[BaseModel] | None, image: bytes | None, search: bool
 ) -> tuple[str, str, list[str]]:
@@ -144,7 +148,7 @@ def _call(
         image = images.clean_jpeg(image)
     if not config.OPENROUTER_API_KEY:
         raise ModelUnavailable("not_configured")
-    model_name = task.model or config.OPENROUTER_MODEL
+    model_name = config.OPENROUTER_MODEL
     content = [{"type": "text", "text": prompt}]
     if image is not None:
         encoded = base64.b64encode(image).decode("ascii")
@@ -158,9 +162,8 @@ def _call(
                      "max_price": {"prompt": 3, "completion": 15}},
     }
     if schema:
-        # Some tasks have optional fields. Enforce the full schema locally even if generation is non-strict.
         payload["response_format"] = {
-            "type": "json_schema", "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema(), "strict": False},
+            "type": "json_schema", "json_schema": {"name": schema.__name__, "schema": _json_schema(schema), "strict": False},
         }
     if search:
         payload["plugins"] = [{"id": "web", "engine": "exa", "max_results": 3}]

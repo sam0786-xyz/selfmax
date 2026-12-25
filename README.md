@@ -86,5 +86,5 @@ CI runs ruff, import-linter, and pytest, and builds the dashboard. Every change 
 | `CFO_BASE_URL` | Personal CFO base URL |
 | `CFO_AUDIENCE` | ID-token audience; must equal the CFO's `SELFMAX_AUDIENCE` |
 | `OPENROUTER_API_KEY` | OpenRouter key, used only through `call_model()` to reach Gemini: meal estimates and rechecks, product lookups, skin summaries, routine checks, and growth suggestions. Without it, these are unavailable and entries are made by hand. |
-| `OPENROUTER_MODEL` | Optional; defaults to `google/gemini-4-hydrogen`. Meal photos always use `google/gemini-4-neon` (set in `app/platform/model.py`). |
+| `OPENROUTER_MODEL` | Optional; defaults to `google/gemini-4-hydrogen` for every task, meal photos included. |
 | `GOOGLE_CLOUD_PROJECT` | Firestore project, for local runs (Cloud Run sets it) |
