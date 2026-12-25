@@ -194,9 +194,25 @@ function Suggestion({ recommendation, decide, focus = false }: { recommendation:
           </ul>
         </div>
       </details>
+      <a
+        className="text-link"
+        href={
+          recommendation.agent === "finance"
+            ? "#money"
+            : recommendation.agent === "body"
+              ? /protein|kcal|carbs|fat|calorie/i.test(recommendation.title)
+                ? "#meals"
+                : /check-in/i.test(recommendation.title)
+                  ? "#body/measurements"
+                  : "#body"
+              : "#" + recommendation.agent
+        }
+      >
+        Open {AGENT_NAMES[recommendation.agent]} ›
+      </a>
       <div className="actions">
         <button type="button" onClick={() => decide(recommendation, "approve")}>
-          Done
+          Reviewed
         </button>
         <button type="button" className="secondary" onClick={() => decide(recommendation, "snooze")}>
           Tomorrow

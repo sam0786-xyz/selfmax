@@ -8,8 +8,18 @@ from datetime import date, datetime, timedelta
 
 from app.body.checkins import DUE_DAYS, CheckIn
 from app.body.meals import DayTotals, Meal, Targets, daily_totals
-from app.body.store import get_checkin_store, get_meal_store, get_store, get_targets_store
-from app.body.workouts import Workout, exercise_key, is_assisted, split_label, summarize_splits, top_weight
+from app.body.store import get_checkin_store, get_meal_store, get_store, get_targets_store, get_training_store
+from app.body.workouts import (
+    Suggestion,
+    TrainingProfile,
+    Workout,
+    exercise_key,
+    is_assisted,
+    split_label,
+    summarize_progress,
+    summarize_splits,
+    top_weight,
+)
 from app.platform.recommendations import review
 from app.platform.schemas import Domain, Evidence, Recommendation
 
@@ -24,14 +34,21 @@ MEAL_WINDOW = 120
 
 def current(today: date, now: datetime) -> list[Recommendation]:
     """Recommendations from the stored records."""
-    workouts = get_store().recent(WORKOUT_WINDOW)
+    workouts = [w for w in get_store().recent(WORKOUT_WINDOW) if w.status == "finished"]
     meals = get_meal_store().recent(MEAL_WINDOW)
     checkins = get_checkin_store().recent(1)
-    return propose(workouts, meals, get_targets_store().get(), today, now) + weekly_checkin(checkins, workouts, today, now)
+    items = propose(workouts, meals, get_targets_store().get(), today, now, get_training_store().get())
+    return items + weekly_checkin(checkins, workouts, today, now)
 
 
-def propose(workouts: list[Workout], meals: list[Meal], targets: Targets, today: date, now: datetime) -> list[Recommendation]:
-    return _training_balance(workouts, today, now) + _progression_stalls(workouts, today, now) + _nutrition(meals, targets, today, now)
+def propose(
+    workouts: list[Workout], meals: list[Meal], targets: Targets, today: date, now: datetime, profile: TrainingProfile | None = None
+) -> list[Recommendation]:
+    return (
+        _training_balance(workouts, today, now)
+        + _progression_stalls(workouts, today, now, profile)
+        + _nutrition(meals, targets, today, now)
+    )
 
 
 def _newest_first(workouts: list[Workout]) -> list[Workout]:
@@ -96,6 +113,8 @@ def _sessions_by_exercise(workouts: list[Workout]) -> dict[str, list[_Session]]:
         for exercise in workout.exercises:
             key = exercise_key(exercise.name)
             for s in exercise.sets:
+                if s.kind == "warm-up":
+                    continue
                 session = seen.get(key)
                 hardest = session and top_weight(exercise.name, [s.weight_kg, session.top_kg])
                 if session is None or hardest == s.weight_kg != session.top_kg:
@@ -107,10 +126,15 @@ def _sessions_by_exercise(workouts: list[Workout]) -> dict[str, list[_Session]]:
     return history
 
 
-def _progression_stalls(workouts: list[Workout], today: date, now: datetime) -> list[Recommendation]:
+def _progression_stalls(
+    workouts: list[Workout], today: date, now: datetime, profile: TrainingProfile | None
+) -> list[Recommendation]:
+    targets = {exercise_key(p.name): p for p in summarize_progress(workouts, profile)}
     recommendations = []
     for key, history in _sessions_by_exercise(workouts).items():
         latest = history[0]
+        if targets[key].suggestion != Suggestion.KEEP:
+            continue
         if latest.top_kg <= 0 or (today - latest.workout.performed_on).days > STALL_RECENT_DAYS:
             continue  # bodyweight-only, or no longer done
         run = []
@@ -127,13 +151,7 @@ def _progression_stalls(workouts: list[Workout], today: date, now: datetime) -> 
                 Domain.BODY,
                 f"body.progression_stall:{key}:{latest.top_kg:g}:{first.workout.id}",
                 f"{latest.name}: {latest.top_kg:g} kg{' assistance' if is_assisted(latest.name) else ''} for {len(run)} sessions",
-                (
-                    "Your best set has not got harder or added reps. If the last sets felt manageable, try about 5 kg less "
-                    "assistance next time; if they were a grind, a lighter week may help you progress again."
-                    if is_assisted(latest.name)
-                    else "Your top set has not gone up in weight or reps. If the last sets felt manageable, try about 2.5 kg more "
-                    "next time; if they were a grind, a lighter week may help you progress again."
-                ),
+                f"Your next target at this setting is {targets[key].target_reps} reps. Review the alternatives in your plan.",
                 f"Top sets in your last {len(run)} {latest.name} sessions, oldest first: {sets}.",
                 [
                     Evidence(

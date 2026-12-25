@@ -45,7 +45,15 @@ class Milestone(StrictModel):
     model: str | None = None  # set when the milestone came from an accepted model suggestion
 
 
+class FocusSession(StrictModel):
+    day: date
+    minutes: int = Field(ge=1, le=1440)
+    note: str = Field(default="", max_length=200)
+    milestone_id: str | None = None
+
+
 class Goal(Record):
+    sessions: list[FocusSession] = Field(default_factory=list, max_length=1000)
     title: Title
     kind: GoalKind
     status: GoalStatus = GoalStatus.ACTIVE

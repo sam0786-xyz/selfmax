@@ -72,7 +72,7 @@ class TestProgressionStall:
         workouts = [workout(d, ["back"], log, n=d) for d in (3, 6, 9)]
         (stall,) = propose(workouts, [], NO_TARGETS, TODAY, NOW)
         assert stall.title == "Assisted pull-up machine: 30 kg assistance for 3 sessions"
-        assert "30x8, 30x8, 30x8" in stall.rationale and "5 kg less assistance" in stall.summary
+        assert "30x8, 30x8, 30x8" in stall.rationale and "9+ reps" in stall.summary
 
     def test_same_top_set_three_sessions(self):
         workouts = [workout(d, CHEST, "Bench press: 60x8x2, 62.5x6") for d in (1, 4, 8)]

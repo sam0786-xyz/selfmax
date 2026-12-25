@@ -46,3 +46,13 @@ def create_session(body: SessionRequest, response: Response) -> None:
     response.set_cookie(
         SESSION_COOKIE, token, max_age=SESSION_MAX_AGE, httponly=True, secure=True, samesite="strict"
     )
+
+
+@router.get("/auth/session", status_code=204)
+def check_session(request: Request) -> None:
+    require_access(request)
+
+
+@router.delete("/auth/session", status_code=204)
+def end_session(response: Response) -> None:
+    response.delete_cookie(SESSION_COOKIE, secure=True, httponly=True, samesite="strict")

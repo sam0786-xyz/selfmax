@@ -12,12 +12,22 @@ from app.body import checkins, insights, meals, plan
 from app.body.checkins import CheckIn, CheckInIn
 from app.body.exercises import CATALOGUE, CatalogueEntry
 from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto, MealRecheck, Targets
-from app.body.store import DatedStore, TargetsStore, get_checkin_store, get_meal_store, get_store, get_targets_store
+from app.body.store import (
+    DatedStore,
+    TargetsStore,
+    TrainingStore,
+    get_checkin_store,
+    get_meal_store,
+    get_store,
+    get_targets_store,
+    get_training_store,
+)
 from app.body.workouts import (
     SCHEMA_VERSION,
     BodyPart,
     ExerciseProgress,
     Split,
+    TrainingProfile,
     Workout,
     WorkoutLog,
     parse_log,
@@ -48,10 +58,14 @@ def put_workout(
     """Create or replace a workout under an id the dashboard chose, so it can save the same workout
     again and again as sets are entered without making duplicates."""
     existing = store.get(workout_id)
-    return _save_workout(workout_id, existing.created_at if existing else datetime.now(UTC), body, store)
+    return _save_workout(workout_id, existing.created_at if existing else datetime.now(UTC), body, store, existing)
 
 
-def _save_workout(workout_id: str, created_at: datetime, body: WorkoutLog, store: DatedStore[Workout]) -> Workout:
+def _save_workout(
+    workout_id: str, created_at: datetime, body: WorkoutLog, store: DatedStore[Workout], previous: Workout | None = None
+) -> Workout:
+    if body.performed_on > _today():
+        raise HTTPException(status_code=422, detail="Choose today or an earlier workout date.")
     if body.exercises is not None:
         exercises = [e.model_copy(update={"name": " ".join(e.name.split())}) for e in body.exercises]
     else:
@@ -61,6 +75,9 @@ def _save_workout(workout_id: str, created_at: datetime, body: WorkoutLog, store
             raise HTTPException(status_code=422, detail=str(error))
     workout = Workout(
         id=workout_id,
+        status=body.status,
+        session=body.session,
+        revision=body.revision,
         domain=Domain.BODY,
         owner=config.OWNER,
         schema_version=SCHEMA_VERSION,
@@ -71,13 +88,25 @@ def _save_workout(workout_id: str, created_at: datetime, body: WorkoutLog, store
         exercises=exercises,
         notes=(body.notes or "").strip() or None,
     )
-    store.add(workout)
+    if previous and workout == previous:
+        return previous
+    # Revision 0: saved before drafts existed, and possibly still open on the phone.
+    if previous and previous.revision and (
+        body.revision <= previous.revision or (previous.status == "finished" and body.status == "draft")
+    ):
+        raise HTTPException(status_code=409, detail="A newer session exists. Check History before replacing it.")
+    if not store.replace(workout, previous):
+        raise HTTPException(status_code=409, detail="The workout changed while saving. Review your changes.")
     return workout
+
+
+def _finished(store, limit=PROGRESS_WINDOW):
+    return [w for w in store.recent(limit) if w.status == "finished"]
 
 
 @router.get("/workouts")
 def list_workouts(limit: int = Query(default=50, ge=1, le=200), store: DatedStore[Workout] = Depends(get_store)) -> list[Workout]:
-    return store.recent(limit)
+    return _finished(store, limit)
 
 
 @router.get("/exercises")
@@ -87,40 +116,71 @@ def list_exercises() -> list[CatalogueEntry]:
 
 
 @router.get("/workouts/progress")
-def workout_progress(store: DatedStore[Workout] = Depends(get_store)) -> list[ExerciseProgress]:
-    return summarize_progress(store.recent(PROGRESS_WINDOW))
+def workout_progress(
+    store: DatedStore[Workout] = Depends(get_store), settings: TrainingStore = Depends(get_training_store),
+) -> list[ExerciseProgress]:
+    return summarize_progress(_finished(store), settings.get())
 
 
 @router.get("/workouts/weekly-sets")
 def weekly_sets(store: DatedStore[Workout] = Depends(get_store)) -> insights.WeeklySets:
     """Sets per muscle over the last 7 days, against the usual weekly range."""
-    return insights.weekly_sets(_today(), store.recent(PROGRESS_WINDOW))
+    return insights.weekly_sets(_today(), _finished(store))
 
 
+@router.get("/training")
+def training(
+    store: DatedStore[Workout] = Depends(get_store), settings: TrainingStore = Depends(get_training_store),
+    parts: list[BodyPart] | None = Query(default=None, max_length=len(BodyPart)),
+):
+    """A single snapshot keeps the plan, splits, history and charts consistent."""
+    profile = settings.get()
+    records = store.recent(PROGRESS_WINDOW)
+    workouts = [w for w in records if w.status == "finished"]
+    day = _today()
+    today = plan.plan_for(day, workouts, parts, profile)
+    if parts:
+        return today
+    return {
+        "plan": today, "profile": profile, "workouts": workouts, "catalogue": CATALOGUE,
+        "drafts": [w for w in records if w.status == "draft"],
+        "progress": summarize_progress(workouts, profile), "splits": summarize_splits(workouts),
+        "weekly": insights.training_week(day, workouts, profile),
+    }
+
+
+@router.put("/training/profile")
+def save_profile(profile: TrainingProfile, settings: TrainingStore = Depends(get_training_store)) -> TrainingProfile:
+    settings.set(profile)
+    return profile
+
+
+@router.get("/training/{workout_id}/summary")
 @router.get("/workouts/{workout_id}/summary")
 def workout_summary(
-    workout_id: str = Path(pattern=RECORD_ID), store: DatedStore[Workout] = Depends(get_store)
+    workout_id: str = Path(pattern=RECORD_ID), store: DatedStore[Workout] = Depends(get_store),
+    settings: TrainingStore = Depends(get_training_store),
 ) -> insights.WorkoutSummary:
-    """A finished workout against the ones before it: volume, new bests, and what to aim for next."""
     workout = store.get(workout_id)
-    if workout is None:
+    if workout is None or workout.status != "finished":
         raise HTTPException(status_code=404, detail="Workout not found.")
-    return insights.summarize_workout(workout, store.recent(PROGRESS_WINDOW))
+    return insights.summarize_workout(workout, _finished(store), settings.get())
 
 
 @router.get("/splits")
 def list_splits(store: DatedStore[Workout] = Depends(get_store)) -> dict[str, Split]:
-    return summarize_splits(store.recent(PROGRESS_WINDOW))
+    return summarize_splits(_finished(store))
 
 
 @router.get("/plan")
 def todays_plan(
     parts: list[BodyPart] | None = Query(default=None, max_length=len(BodyPart)),
     store: DatedStore[Workout] = Depends(get_store),
+    settings: TrainingStore = Depends(get_training_store),
 ) -> plan.DayPlan:
     """Today's plan, with exercises and weights from your own workouts: for the parts given, or for
     the suggested split (the weekly routine, shifted after a missed day)."""
-    return plan.plan_for(_today(), store.recent(PROGRESS_WINDOW), parts)
+    return plan.plan_for(_today(), _finished(store), parts, settings.get())
 
 
 def _today():
@@ -206,15 +266,28 @@ def recheck_meal(body: MealRecheck) -> MealDraft:
 
 @router.post("/meals", status_code=201)
 def create_meal(body: MealIn, store: DatedStore[Meal] = Depends(get_meal_store)) -> Meal:
+    return _save_meal(uuid.uuid4().hex, body, store)
+
+
+@router.put("/meals/{meal_id}")
+def update_meal(body: MealIn, meal_id: str = Path(pattern=RECORD_ID), store: DatedStore[Meal] = Depends(get_meal_store)) -> Meal:
+    previous = store.get(meal_id)
+    if not previous:
+        raise HTTPException(status_code=404, detail="Meal not found.")
+    return _save_meal(meal_id, body, store, previous)
+
+
+def _save_meal(meal_id: str, body: MealIn, store: DatedStore[Meal], previous: Meal | None = None):
+    source = body.model or (previous.model if previous else None)
     meal = Meal(
-        id=uuid.uuid4().hex,
+        id=meal_id,
         domain=Domain.BODY,
         owner=config.OWNER,
         schema_version=meals.SCHEMA_VERSION,
         # Estimated meals stay model_estimated with the model name, even after the user corrects them.
-        provenance=Provenance.MODEL_ESTIMATED if body.model else Provenance.USER_ENTERED,
-        model=body.model,
-        created_at=datetime.now(UTC),
+        provenance=Provenance.MODEL_ESTIMATED if source else Provenance.USER_ENTERED,
+        model=source,
+        created_at=previous.created_at if previous else datetime.now(UTC),
         eaten_on=body.eaten_on,
         description=body.description.strip(),
         items=body.items,

@@ -133,6 +133,7 @@ class RoutineToday(StrictModel):
     due: list[DueStep]  # today's steps, in order
     log: RoutineLog | None
     streak: int  # days in a row logged, counting today once it is logged
+    scheduled: list[bool]
     last_7: list[bool]  # whether it was logged on each of the last 7 days, oldest first, today last
 
 
@@ -178,6 +179,7 @@ def routine_today(
         due=due_steps(routines.steps(routine), products, today),
         log=next((log for log in mine if log.logged_on == today), None),
         streak=streak(logged, today),
+        scheduled=[bool(due_steps(routines.steps(routine), products, today - timedelta(days=i))) for i in range(6, -1, -1)],
         last_7=[today - timedelta(days=back) in logged for back in range(6, -1, -1)],
     )
 

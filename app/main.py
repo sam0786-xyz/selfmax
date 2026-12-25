@@ -4,9 +4,10 @@ import logging
 import mimetypes
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -16,7 +17,7 @@ from app import today
 from app.body import routes as body_routes
 from app.finance import routes as finance_routes
 from app.growth import routes as growth_routes
-from app.platform import auth, recommendations
+from app.platform import auth, config, model, recommendations
 from app.platform.schemas import ErrorResponse
 from app.skin import routes as skin_routes
 
@@ -79,6 +80,14 @@ async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok", "service": "selfmax"}
+
+
+@app.get("/v1/model/usage", dependencies=[Depends(auth.require_access)])
+def model_usage():
+    now = datetime.now(UTC)
+    daily, monthly = model.get_ledger().totals(now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"))
+    return {"daily": daily, "monthly": monthly, "monthly_limit": model.MONTHLY_USD,
+            "model": config.GEMINI_MODEL, "configured": bool(config.GEMINI_API_KEY)}
 
 
 app.include_router(auth.router)

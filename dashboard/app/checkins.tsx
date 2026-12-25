@@ -90,8 +90,8 @@ export function CheckInCard() {
       {data.state === "ready" && (
         <>
           <p className="muted small">
-            Once a week, same morning routine: take front, side and back photos in the same light and pose, and save them to your private
-            album in Apple Photos. Log the numbers here; the photos never leave your phone.
+            Once a week, same morning routine: take front, side and back photos in the same light and pose, and save them to your private album in
+            Apple Photos. Log the numbers here; the photos never leave your phone.
           </p>
           {weights.length > 1 && <Trend checkins={weights} field="weight_kg" unit="kg" name="Weight" />}
           {waists.length > 1 && <Trend checkins={waists} field="waist_cm" unit="cm" name="Waist" />}
@@ -114,9 +114,7 @@ export function CheckInCard() {
                     <li key={c.id}>
                       <span className="stack">
                         <span>{shortDate(c.checked_on)}</span>
-                        <span className="muted small">
-                          {[c.photos_taken ? "Photos taken" : "No photos", c.notes].filter(Boolean).join(" · ")}
-                        </span>
+                        <span className="muted small">{[c.photos_taken ? "Photos taken" : "No photos", c.notes].filter(Boolean).join(" · ")}</span>
                       </span>
                       <span className="change">
                         {c.weight_kg !== null && (
@@ -154,16 +152,25 @@ function Trend({ checkins, field, unit, name }: { checkins: CheckIn[]; field: "w
   const last = oldestFirst[oldestFirst.length - 1];
   const change = signed(last[field]! - first[field]!);
   const long = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+  const average = (offset: number) => checkins.slice(offset, offset + 4).reduce((sum, c) => sum + c[field]!, 0) / 4;
   return (
-    <LineChart
-      label={`${name} at each check-in`}
-      summary={`${name}: ${last[field]} ${unit}, ${change} ${unit} since ${shortDate(first.checked_on)}`}
-      points={oldestFirst.map((c) => ({ value: c[field]!, readout: `${long(c.checked_on)} · ${c[field]} ${unit}` }))}
-      start={shortDate(first.checked_on)}
-      end={shortDate(last.checked_on)}
-      height={120}
-      table={{ head: ["Check-in", name], rows: oldestFirst.map((c) => [long(c.checked_on), `${c[field]} ${unit}`]) }}
-    />
+    <>
+      {checkins.length >= 4 && (
+        <p className="small muted">
+          Last 4 check-ins · {average(0).toFixed(1)} {unit} average
+          {checkins.length >= 8 && ` · ${signed(average(0) - average(4))} ${unit} vs previous 4`}
+        </p>
+      )}
+      <LineChart
+        label={`${name} at each check-in`}
+        summary={`${name}: ${last[field]} ${unit}, ${change} ${unit} since ${shortDate(first.checked_on)}`}
+        points={oldestFirst.map((c) => ({ value: c[field]!, readout: `${long(c.checked_on)} · ${c[field]} ${unit}` }))}
+        start={shortDate(first.checked_on)}
+        end={shortDate(last.checked_on)}
+        height={120}
+        table={{ head: ["Check-in", name], rows: oldestFirst.map((c) => [long(c.checked_on), `${c[field]} ${unit}`]) }}
+      />
+    </>
   );
 }
 
@@ -228,7 +235,13 @@ function CheckInForm({ today, onSaved }: { today: string; onSaved: () => void })
       </label>
       <div className="row">
         <input aria-label="Date" type="date" value={checkedOn} max={today} onChange={(e) => setCheckedOn(e.target.value)} required />
-        <input aria-label="Notes" placeholder="How training feels (optional)" value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} />
+        <input
+          aria-label="Notes"
+          placeholder="How training feels (optional)"
+          value={notes}
+          maxLength={500}
+          onChange={(e) => setNotes(e.target.value)}
+        />
       </div>
       <button type="submit" disabled={saving}>
         {saving ? "Saving…" : "Save check-in"}

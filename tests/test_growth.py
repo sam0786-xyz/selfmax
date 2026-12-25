@@ -236,3 +236,13 @@ class TestRules:
         this_week = plan(date(2026, 11, 30), goal, [1])
         first = propose([goal], this_week, None, TODAY, NOW)[0].id
         assert propose([goal], this_week, None, TODAY + timedelta(days=1), NOW)[0].id == first
+
+
+def test_focus_session(client, stores):
+    goal = create(client)
+    url = f"/v1/growth/goals/{goal['id']}/sessions"
+    body = dict(day="2026-12-01", minutes=25, note="Solved two questions", milestone_id=goal["milestones"][0]["id"])
+    assert client.post(url, json=body).status_code == 401
+    assert client.post(url, headers=AUTH, json={**body, "minutes": 0}).status_code == 422
+    assert client.post(url, headers=AUTH, json={**body, "milestone_id": "unknown"}).status_code == 422
+    assert client.post(url, headers=AUTH, json=body).json()["sessions"] == [body]

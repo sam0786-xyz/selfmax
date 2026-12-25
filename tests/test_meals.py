@@ -261,3 +261,15 @@ class TestTargets:
         assert client.put("/v1/body/targets", headers=AUTH, json={"protein_g": 5000}).status_code == 422
         assert client.put("/v1/body/targets", headers=AUTH, json={"carbs_g": 5}).status_code == 422
         assert client.put("/v1/body/targets", headers=AUTH, json={"fat_g": 900}).status_code == 422
+
+
+def test_correct_meal_keeps_identity_and_estimate(client, store):
+    previous = save(client).json()
+    url = "/v1/body/meals/" + previous["id"]
+    body = {"description": "Dal", "items": [DAL], "eaten_on": "2026-12-01"}
+    assert client.put(url, json=body).status_code == 401
+    corrected = client.put(url, headers=AUTH, json=body).json()
+    assert corrected["model"] == previous["model"]
+    assert corrected["created_at"] == previous["created_at"]
+    assert corrected["items"] == [DAL]
+    assert len(store.records) == 1

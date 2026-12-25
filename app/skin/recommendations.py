@@ -35,7 +35,9 @@ def propose(routines: Routines, logs: list[RoutineLog], today: date, now: dateti
             continue  # never logged: nothing to compare against yet
         last = max(dates)
         days = (today - last).days
-        if days < GAP_DAYS:
+        missed = sum(any(not step.days or (last + timedelta(days=i)).weekday() in step.days for step in routines.steps(routine))
+                     for i in range(1, days + 1))
+        if missed < GAP_DAYS:
             continue
         name = routine.value.capitalize()
         recommendations.append(

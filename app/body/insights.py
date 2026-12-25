@@ -3,10 +3,10 @@ Fixed rules over the user's own workouts. No model is involved."""
 
 from datetime import date, timedelta
 
-from app.body.plan import PART_OF, SLOT_OF, SLOTS, TOP_REPS
+from app.body.plan import PART_OF, ROTATION, SLOT_OF, SLOTS, plan_for
 from app.body.workouts import (
     BodyPart,
-    Suggestion,
+    TrainingProfile,
     Workout,
     WorkoutSet,
     exercise_key,
@@ -47,7 +47,7 @@ class WorkoutSummary(StrictModel):
 
 
 def _volume(workout: Workout) -> float:
-    return sum(s.weight_kg * s.reps for e in workout.exercises if not is_assisted(e.name) for s in e.sets)
+    return sum(s.weight_kg * s.reps for e in workout.exercises if not is_assisted(e.name) for s in e.sets if s.kind != "warm-up")
 
 
 def _hardest(name: str, sets: list[WorkoutSet]) -> WorkoutSet:
@@ -62,33 +62,34 @@ def _sets_by_exercise(workouts: list[Workout]) -> dict[str, list[WorkoutSet]]:
     sets: dict[str, list[WorkoutSet]] = {}
     for workout in workouts:
         for e in workout.exercises:
-            if e.sets:
-                sets.setdefault(exercise_key(e.name), []).extend(e.sets)
+            working = [s for s in e.sets if s.kind != "warm-up"]
+            if working:
+                sets.setdefault(exercise_key(e.name), []).extend(working)
     return sets
 
 
-def summarize_workout(workout: Workout, workouts: list[Workout]) -> WorkoutSummary:
+def summarize_workout(workout: Workout, workouts: list[Workout], profile: TrainingProfile | None = None) -> WorkoutSummary:
     """Compared with the workouts before it. An exercise's first session is not a best."""
     when = (workout.performed_on, workout.created_at)
     earlier = [w for w in workouts if w.id != workout.id and (w.performed_on, w.created_at) < when]
     label = split_label(workout.body_parts)
-    last = max((w for w in earlier if split_label(w.body_parts) == label), key=lambda w: (w.performed_on, w.created_at), default=None)
+    comparable = (w for w in earlier if split_label(w.body_parts) == label and not w.partial and w.session.short == workout.session.short)
+    last = max(comparable, key=lambda w: (w.performed_on, w.created_at), default=None)
 
     before = _sets_by_exercise(earlier)
     bests, targets = [], []
-    for p in summarize_progress([workout]):
+    for p in summarize_progress([workout], profile):
         key = exercise_key(p.name)
         top = _hardest(p.name, _sets_by_exercise([workout])[key])
         if key in before:
             previous = _hardest(p.name, before[key])
             if _hardness(p.name, top) > _hardness(p.name, previous):
                 bests.append(Best(name=p.name, assisted=p.assisted, set=top, previous=previous))
-        moved = p.suggestion in (Suggestion.INCREASE, Suggestion.DECREASE)
         targets.append(NextTarget(
             name=p.name,
             assisted=p.assisted,
-            weight_kg=p.suggested_weight_kg if moved else p.last_top_weight_kg,
-            reps=TOP_REPS if moved else f"{top.reps + 1}+",
+            weight_kg=p.suggested_weight_kg if p.suggested_weight_kg is not None else p.last_top_weight_kg,
+            reps=p.target_reps,
         ))
     return WorkoutSummary(
         label=label,
@@ -144,8 +145,33 @@ def weekly_sets(day: date, workouts: list[Workout]) -> WeeklySets:
     for w in workouts:
         if day - timedelta(days=WEEK_DAYS) < w.performed_on <= day:
             for e in w.exercises:
-                counts[muscle_of(e.name)] = counts.get(muscle_of(e.name), 0) + len(e.sets)
+                counts[muscle_of(e.name)] = counts.get(muscle_of(e.name), 0) + sum(s.kind != "warm-up" for s in e.sets)
     return WeeklySets(
         muscles=[MuscleSets(muscle=m, sets=counts.get(m, 0)) for m in MUSCLES],
         uncounted=sum(n for m, n in counts.items() if m not in MUSCLES),
     )
+
+
+def training_week(day: date, workouts: list[Workout], profile: TrainingProfile) -> dict:
+    """Direct working sets versus one scheduled week, with no generic minimum."""
+    counts = dict.fromkeys([*MUSCLES, "Glutes", "Core"], 0)
+    targets = counts.copy()
+    unknown = 0
+    for w in workouts:
+        if day - timedelta(days=7) < w.performed_on <= day:
+            for e in w.exercises:
+                muscle = muscle_of(e.name)
+                n = sum(s.kind != "warm-up" for s in e.sets)
+                if muscle in counts:
+                    counts[muscle] += n
+                else:
+                    unknown += n
+    for index, parts in enumerate(ROTATION):
+        times = len(profile.days[index::len(ROTATION)])
+        if not times:
+            continue
+        for exercise in plan_for(day + timedelta(days=1), workouts, parts, profile).exercises:
+            muscle = muscle_of(exercise.name)
+            if muscle in targets:
+                targets[muscle] += times * len(exercise.sets)
+    return {"muscles": [{"muscle": m, "sets": n, "target": targets[m]} for m, n in counts.items()], "uncounted": unknown}

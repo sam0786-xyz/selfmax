@@ -3,10 +3,46 @@
 // Mirror BodyPart, Exercise, Workout, Split and ExerciseProgress in app/body/workouts.py, and CatalogueEntry in app/body/exercises.py.
 export const BODY_PARTS = ["chest", "back", "shoulders", "biceps", "triceps", "legs", "core", "cardio"] as const;
 export type BodyPart = (typeof BODY_PARTS)[number];
-export type WorkoutSet = { weight_kg: number; reps: number };
+export type WorkoutSet = { weight_kg: number; reps: number; kind?: "working" | "warm-up" | "build-up" | "top" | "back-off" };
+export type Effort = "Easy" | "Hard" | "Max";
+export type Session = {
+  short: boolean;
+  planned_sets: number;
+  duration_seconds: number;
+  energy: "Low" | "Normal" | "High" | null;
+  sleep_hours: number | null;
+  sore: boolean;
+};
+export type LiftSettings = {
+  step: number;
+  low: number;
+  high: number;
+  rest: number;
+  setup: string;
+  per_hand: boolean;
+  preference: "normal" | "prefer" | "exclude";
+};
+export type TrainingProfile = {
+  days: number[];
+  minutes: number;
+  goal: string;
+  experience: string;
+  lifts: Record<string, LiftSettings>;
+};
+export const defaults: TrainingProfile = { days: [0, 1, 2, 3, 4, 5], minutes: 60, goal: "Muscle growth", experience: "Regular", lifts: {} };
 export type Segment = { minutes: number; speed_kmh: number | null; incline_pct: number | null };
-export type Exercise = { name: string; sets: WorkoutSet[]; minutes: number | null; distance_km: number | null; segments: Segment[] };
+export type Exercise = {
+  effort?: Effort | null;
+  name: string;
+  sets: WorkoutSet[];
+  minutes: number | null;
+  distance_km: number | null;
+  segments: Segment[];
+};
 export type Workout = {
+  status: "draft" | "finished";
+  revision: number;
+  session: Session;
   id: string;
   performed_on: string;
   body_parts: BodyPart[];
@@ -17,8 +53,27 @@ export type Split = { body_parts: BodyPart[]; last_performed_on: string | null; 
 export type CatalogueEntry = { name: string; body_part: BodyPart; kind: "strength" | "cardio"; rest_seconds: number };
 // Mirror PlannedExercise and DayPlan in app/body/plan.py.
 export type PlannedSet = { kind: "build-up" | "top" | "back-off"; weight_kg: number | null; reps: string };
-export type PlannedExercise = { name: string; body_part: BodyPart | null; assisted: boolean; weight_kg: number | null; sets: PlannedSet[]; note: string };
-export type DayPlan = { date: string; rest: boolean; body_parts: BodyPart[]; label: string; done: boolean; notes: string[]; exercises: PlannedExercise[] };
+export type PlannedExercise = {
+  seconds: number;
+  alternatives?: string[];
+  name: string;
+  body_part: BodyPart | null;
+  assisted: boolean;
+  weight_kg: number | null;
+  sets: PlannedSet[];
+  note: string;
+};
+export type DayPlan = {
+  minutes: number;
+  short?: boolean;
+  date: string;
+  rest: boolean;
+  body_parts: BodyPart[];
+  label: string;
+  done: boolean;
+  notes: string[];
+  exercises: PlannedExercise[];
+};
 export type ExerciseProgress = {
   name: string;
   sessions: number;
@@ -30,6 +85,8 @@ export type ExerciseProgress = {
   last_top_reps: number[];
   assisted: boolean; // the weight is assistance: less is harder
   suggestion: "increase" | "keep" | "decrease" | null;
+  target_reps: string;
+  last_effort: string | null;
   suggested_weight_kg: number | null;
   history: { performed_on: string; weight_kg: number; reps: number }[]; // oldest first
 };
@@ -46,7 +103,7 @@ export type WorkoutSummary = {
   bests: { name: string; assisted: boolean; set: WorkoutSet; previous: WorkoutSet }[];
   next: { name: string; assisted: boolean; weight_kg: number; reps: string }[];
 };
-export type WeeklySets = { low: number; high: number; muscles: { muscle: string; sets: number }[]; uncounted: number };
+export type WeeklySets = { muscles: { muscle: string; sets: number; target: number }[]; uncounted: number };
 
 export async function errorOf(response: Response): Promise<{ message?: string; request_id?: string }> {
   return response.json().catch(() => ({}));
@@ -81,10 +138,10 @@ export function formatSets(exercise: Exercise): string {
 }
 
 // Mirrors exercise_key in app/body/workouts.py.
-export const exerciseKey = (name: string) => name.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
-
-// Mirrors TARGET_REPS in app/body/workouts.py.
-export const TARGET_REPS = 12;
+export function exerciseKey(name: string) {
+  const key = name.toLowerCase().trim().replace(/\s+/g, " ");
+  return key === "bench press" ? "barbell bench press" : key === "lat pull down" ? "lat pulldown" : key;
+}
 
 // On an assisted machine the weight is help, so the words say so and progress means less of it.
 export const kgText = (kg: number, assisted: boolean) => `${kg} kg${assisted ? " assistance" : ""}`;
@@ -93,10 +150,7 @@ export function loadHint(p: ExerciseProgress): string {
   const a = p.assisted;
   const last = `Last: ${kgText(p.last_top_weight_kg, a)} × ${p.last_top_reps.join(", ")}`;
   const next = p.suggested_weight_kg === null ? "" : kgText(p.suggested_weight_kg, a);
-  if (p.suggestion === "increase") return `${last}. It reached ${TARGET_REPS}: ${a ? "drop" : "go up"} to ${next}.`;
-  if (p.suggestion === "decrease") return `${last}. ${a ? "Too hard" : "Too heavy"} for now: use ${next} and build back up.`;
-  if (p.suggestion === "keep") return `${last}. Stay at ${next} until the top set reaches ${TARGET_REPS}.`;
-  return `${last}. ${a ? "No assistance left" : "Bodyweight"}: aim for more reps.`;
+  return last + ". Next target · " + (next || "bodyweight") + " × " + p.target_reps;
 }
 
 export function today(): string {
