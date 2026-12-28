@@ -194,6 +194,7 @@ function BillEditor({ bill, view, reload }: { bill: Bill; view: CardView; reload
         <span className={overdue ? "down" : ""}>
           {BILL_STATUS[bill.status]} · {overdue ? "was due" : "due"} {shortDate(bill.due_on)}
           {bill.left_paise === null ? " · Enter bill" : bill.left_paise > 0 ? ` · ${paise(bill.left_paise)} left` : ""}
+          {!view.payments_known && bill.status !== "paid" && " · Newer bank payments unavailable"}
         </span>
       </summary>
       <form
@@ -243,7 +244,7 @@ function BillEditor({ bill, view, reload }: { bill: Bill; view: CardView; reload
           </div>
         ))}
         {bill.excess_paise > 0 && <p className="small muted">{paise(bill.excess_paise)} more than this bill was paid.</p>}
-        {!view.payments_known && bill.status !== "paid" && <p className="small muted">Newer bank payments unavailable. This may already be paid.</p>}
+        {!view.payments_known && bill.status !== "paid" && <p className="small muted">This may already be paid.</p>}
         <div className="row even">
           <label>Total due ₹<input type="number" name="amount" step="0.01" min="0" defaultValue={bill.amount ?? ""} required /></label>
           <label>Other payments ₹<input type="number" name="other" step="0.01" min="0" defaultValue={bill.other || ""} placeholder="0" /></label>

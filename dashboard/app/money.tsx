@@ -90,14 +90,14 @@ function Planner({ goals = false, source }: { goals?: boolean; source: ReturnTyp
   </section>;
 }
 
-function Overview({ summary: s, alerts, spent }: { summary: FinanceSummary; alerts: CardAlerts[]; spent: number }) {
+function Overview({ summary: s, alerts, spent }: { summary: FinanceSummary | null; alerts: CardAlerts[]; spent: number }) {
   const [family] = useFinance<ParentsView>("parents");
   const [cards] = useFinance<CardView[]>("cards");
   const source = useFinance<Plan>("plan");
   const [plan] = source;
   const [portfolio] = useFinance<Portfolio>("portfolio");
   const [hidden, hide] = useState(false);
-  if (!family || !cards || !plan) return <Waking lines={5} />;
+  if (!s || !family || !cards || !plan) return <Waking lines={5} />;
   if (family === "error" || cards === "error" || plan === "error")
     return <p className="notice">Some commitments could not load. Refresh to calculate your balance.</p>;
   const open = cards.flatMap(view => view.bills.filter(b => b.status !== "paid").map(b => ({ ...b, name: view.card.name })));
@@ -171,6 +171,7 @@ export function Money({ route, summary, loading, refresh }: {
   route: string; summary: FinanceSummary | null; loading: boolean; refresh: () => Promise<void>;
 }) {
   const [page, action] = route.split("/");
+  const [round, setRound] = useState(0); // Refresh loads the cards and the plan again too
   const active = paths.find(p => p.toLowerCase() === page) || paths[0];
   const alerts = summary?.cards?.length ? summary.cards : summary?.card ? [summary.card] : [];
   const categories = Object.entries(summary?.personal_spending_by_category ?? summary?.spending_by_category ?? {});
@@ -182,7 +183,7 @@ export function Money({ route, summary, loading, refresh }: {
     <div className="section-head">
       <span className="small muted">{summary?.data_updated_at ? "CFO · " + new Date(summary.data_updated_at).toLocaleString("en-IN", { day:"numeric", month:"short", hour:"numeric",minute:"2-digit" }) : "CFO · No update time"}</span>
       <div className="money-tools">
-        <button className="link" disabled={loading} onClick={refresh}>Refresh</button>
+        <button className="link" disabled={loading} onClick={() => { setRound(round + 1); refresh(); }}>Refresh</button>
         <button className="link quiet" onClick={e => e.currentTarget.parentElement!.querySelector("dialog")!.showModal()}>+ Add</button>
         <dialog className="money-actions" onClick={e => { if ((e.target as Element).closest("a,button")) e.currentTarget.close(); }}>
           <div className="section-head"><h2>Record activity</h2><button type="button" className="link">Close</button></div>
@@ -195,7 +196,7 @@ export function Money({ route, summary, loading, refresh }: {
       </div>
     </div>
     {!loading && !summary && <p className="notice">Personal CFO is unavailable. Bank figures are hidden.</p>}
-    {active === "Overview" && (loading ? <Waking /> : summary && <Overview summary={summary} spent={spent} alerts={alerts} />)}
+    {active === "Overview" && (loading || summary) && <Overview key={round} summary={summary} spent={spent} alerts={alerts} />}
     {active === "Activity" && <div className="money-grid money-activity">
       <div className="stack">
         <section className="card"><h2>Personal spending · {cash(summary ? spent : null)}</h2>
@@ -209,7 +210,7 @@ export function Money({ route, summary, loading, refresh }: {
       </div>
       <ParentsMoneyCard adding={action === "family"} />
     </div>}
-    {active === "Bills" && <div className="money-grid"><section className="card"><CreditCards alerts={alerts} /></section><MonthlyBills /></div>}
+    {active === "Bills" && <div key={round} className="money-grid"><section className="card"><CreditCards alerts={alerts} /></section><MonthlyBills /></div>}
     {active === "Portfolio" && <InvestmentsCard importing={action === "import"} />}
   </div>;
 }
