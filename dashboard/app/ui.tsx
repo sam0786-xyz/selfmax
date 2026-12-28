@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 // Small shared pieces: line icons (24px grid, drawn with the current text colour) and a loading placeholder.
 
 const PATHS = {
@@ -33,6 +35,37 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     >
       <path d={PATHS[name]} />
     </svg>
+  );
+}
+
+/** True once something has been loading for 3 seconds: by then the CFO is probably starting up. */
+export function useSlow(loading: boolean) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!loading) return;
+    const timer = setTimeout(() => setSlow(true), 3000);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [loading]);
+  return slow;
+}
+
+export const WAKING = "Waking Personal CFO…";
+
+/** The loading placeholder for anything that waits for the CFO. */
+export function Waking({ lines }: { lines?: number }) {
+  const slow = useSlow(true);
+  return (
+    <>
+      {slow && (
+        <p className="muted small" role="status">
+          {WAKING}
+        </p>
+      )}
+      <Skeleton lines={lines} />
+    </>
   );
 }
 

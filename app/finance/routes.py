@@ -5,12 +5,14 @@ import uuid
 from datetime import UTC, date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
+from pydantic import Field
 
 from app.finance import card as cards
 from app.finance import client, imports, investments, parents, prices
 from app.finance import income as plan
-from app.finance.card import Card, CardIn, CardKey, CardView
+from app.finance.card import Card, CardIn, CardKey, CardView, Payment, Statement
 from app.finance.client import FinanceSummary, FinanceUnavailable
 from app.finance.income import Income, IncomeIn, IncomeView
 from app.finance.investments import HOLDING, Deposit, Fund, HoldingIn, Portfolio, Price, PriceCache, Stock, StockIn
@@ -89,35 +91,98 @@ def save_plan(body: plan.Plan, store: FinanceStore = Depends(get_finance_store))
 # --- Credit card ---
 
 
+class CardEdit(CardIn):
+    revision: int = Field(ge=0)  # the one the browser loaded
+
+
+class StatementEdit(Statement):
+    revision: int = Field(ge=0)
+
+
+class PaymentAnswer(StrictModel):
+    revision: int = Field(ge=0)
+    statement_on: date | None  # None: not a payment for any of these bills
+    included: bool = False
+
+
+async def _payments() -> dict[str, list[Payment]] | None:
+    """The bill payments the CFO has read, or None if it cannot say."""
+    try:
+        return (await client.fetch_summary()).card_payments
+    except FinanceUnavailable as exc:
+        logger.warning("Card payments unavailable: %s", exc)
+        return None
+
+
 @router.get("/cards")
-def get_cards(store: FinanceStore = Depends(get_finance_store)) -> list[CardView]:
-    return [cards.view(c, _now().date()) for c in sorted(store.cards(), key=lambda c: c.key)]
+async def get_cards(store: FinanceStore = Depends(get_finance_store)) -> list[CardView]:
+    payments = await _payments()
+    today = _now().date()
+    settled = await run_in_threadpool(cards.settle, store, payments, today)
+    return [
+        cards.view(c, None if payments is None else payments.get(c.key, []), today) for c in sorted(settled, key=lambda c: c.key)
+    ]
+
+
+def _card(store: FinanceStore, key: CardKey) -> Card | None:
+    return next((c for c in store.cards() if c.key == key), None)
+
+
+def _save_card(store: FinanceStore, card: Card, previous: Card | None, revision: int) -> Card:
+    """Save an edit made on ``revision``: a tab opened before a newer save cannot overwrite it."""
+    if reason := cards.problem(card):
+        raise HTTPException(422, reason)
+    card.revision = revision + 1
+    if revision != (previous.revision if previous else 0) or not store.replace_card(card, previous):
+        raise HTTPException(409, "This card changed. Refresh and try again.")
+    return card
 
 
 @router.put("/cards/{key}")
-def put_card(key: CardKey, body: CardIn, store: FinanceStore = Depends(get_finance_store)) -> CardView:
+def put_card(key: CardKey, body: CardEdit, store: FinanceStore = Depends(get_finance_store)) -> Card:
     emis = [e.model_copy(update={"name": e.name.strip()}) for e in body.emis]
-    fields = {**body.model_dump(), "name": body.name.strip(), "emis": emis}
-    previous = next((c for c in store.cards() if c.key == key), None)
+    fields = {**body.model_dump(exclude={"revision"}), "name": body.name.strip(), "emis": emis}
+    previous = _card(store, key)
     card = Card(**_record(id="current" if key == "idfc" else key, key=key, schema_version=cards.SCHEMA_VERSION, **fields))
     if previous:
         card.created_at = previous.created_at
-        card.statements = previous.statements
-    store.put_card(card)
-    return cards.view(card, _now().date())
+        card.statements, card.allocations = previous.statements, previous.allocations
+    return _save_card(store, card, previous, body.revision)
 
 
 @router.put("/cards/{key}/statement")
-def record_statement(key: CardKey, body: cards.Statement, store: FinanceStore = Depends(get_finance_store)) -> CardView:
-    card = next((c for c in store.cards() if c.key == key), None)
+def record_statement(key: CardKey, body: StatementEdit, store: FinanceStore = Depends(get_finance_store)) -> Card:
+    card = _card(store, key)
     if not card:
         raise HTTPException(404, "Save card settings first.")
-    today = _now().date()
-    if body.statement_on > today:
+    if body.statement_on > _now().date():
         raise HTTPException(422, "That statement has not been issued yet.")
-    card.statements = [s for s in card.statements if s.statement_on != body.statement_on] + [body]
-    store.put_card(card)
-    return cards.view(card, today)
+    statement = Statement(**body.model_dump(exclude={"revision"}))
+    others = [s for s in card.statements if s.statement_on != body.statement_on]
+    return _save_card(store, card.model_copy(update={"statements": [*others, statement]}), card, body.revision)
+
+
+@router.put("/cards/{key}/payments/{payment_id}")
+async def answer_payment(
+    key: CardKey, body: PaymentAnswer, payment_id: str = Path(max_length=64), store: FinanceStore = Depends(get_finance_store)
+) -> Card:
+    """Say which bill an emailed payment was for, or change an earlier answer."""
+    card = await run_in_threadpool(_card, store, key)
+    if not card:
+        raise HTTPException(404, "Save card settings first.")
+    known = card.allocations.get(payment_id)
+    if not known:
+        known = next((p for p in ((await _payments()) or {}).get(key, []) if p.id == payment_id), None)
+    if not known:
+        raise HTTPException(404, "Payment not found.")
+    if body.statement_on and body.statement_on not in {s.statement_on for s in card.statements}:
+        raise HTTPException(422, "Save that bill's amount first.")
+    answer = cards.Allocation(
+        paid_on=known.paid_on, amount_paise=known.amount_paise, statement_on=body.statement_on,
+        included=body.included and body.statement_on is not None,
+    )
+    updated = card.model_copy(update={"allocations": {**card.allocations, payment_id: answer}})
+    return await run_in_threadpool(_save_card, store, updated, card, body.revision)
 
 
 # --- Money held for parents ---

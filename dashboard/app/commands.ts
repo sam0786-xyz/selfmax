@@ -46,7 +46,11 @@ type Goal = { id: string; title: string; status: string };
 type Holding = { id: string; kind: string; symbol: string; quantity: number; trades: unknown[] };
 type Plan = { label: string; minutes: number; done: boolean; rest: boolean };
 type Week = { priorities: { title: string; done: boolean }[]; completed: unknown[] };
-type Card = { card: { name: string; due_day: number | null; statements: { amount: number; paid: number; due_on: string }[] } };
+type Card = {
+  card: { name: string; due_day: number | null };
+  payments_known: boolean;
+  bills: { status: "due" | "partial" | "verify" | "paid"; left_paise: number | null; due_on: string }[];
+};
 const money = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
 async function request<T>(path: string, body?: unknown, method = "POST"): Promise<T> {
@@ -406,13 +410,21 @@ export async function planCommand(input: string, now = new Date()): Promise<Repl
         detail:
           cards
             .map(
-              ({ card: c }) =>
+              ({ card: c, bills, payments_known }) =>
                 c.name +
                 " · " +
-                (c.statements
-                  .filter((s) => s.amount > s.paid)
-                  .map((s) => money(s.amount - s.paid) + " due " + s.due_on)
-                  .join(", ") || (c.due_day ? "Monthly due day " + c.due_day : "Due day unknown")),
+                (bills
+                  .filter((b) => b.status !== "paid")
+                  .map(
+                    (b) =>
+                      (b.left_paise == null ? "Bill not entered" : money(b.left_paise / 100)) +
+                      " due " +
+                      b.due_on +
+                      (b.status === "verify" ? " · Payment detected, verify balance" : ""),
+                  )
+                  .join(", ") ||
+                  (bills.length ? "Fully paid" : c.due_day ? "Monthly due day " + c.due_day : "Due day unknown")) +
+                (payments_known ? "" : " · Newer bank payments unavailable"),
             )
             .join("\n") || "No cards set up.",
       };

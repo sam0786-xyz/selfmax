@@ -1,7 +1,7 @@
 """Firestore storage for Finance. The Finance module owns the `finance_*` collections;
 no other module reads or writes them. Bank transactions and the balance stay in the CFO."""
 
-from google.api_core.exceptions import FailedPrecondition
+from google.api_core.exceptions import AlreadyExists, FailedPrecondition
 from google.cloud import firestore as fs
 
 from app.finance.card import Card
@@ -39,9 +39,21 @@ class FinanceStore:
     def cards(self) -> list[Card]:
         return [Card.model_validate(doc.to_dict()) for doc in firestore.client().collection(CARD).stream()]
 
-    def put_card(self, card: Card) -> None:
+    def replace_card(self, card: Card, previous: Card | None) -> bool:
+        """Save the card, or return False if the stored one is no longer ``previous``. The only way a card is written."""
         # The IDFC card was saved as "current" before there were several cards.
-        firestore.client().collection(CARD).document("current" if card.key == "idfc" else card.key).set(card.model_dump(mode="json"))
+        ref = firestore.client().collection(CARD).document("current" if card.key == "idfc" else card.key)
+        doc = ref.get()
+        if (Card.model_validate(doc.to_dict()) if doc.exists else None) != previous:
+            return False
+        try:
+            if doc.exists:
+                ref.update(card.model_dump(mode="json"), option=fs.LastUpdateOption(doc.update_time))
+            else:
+                ref.create(card.model_dump(mode="json"))
+        except (AlreadyExists, FailedPrecondition):
+            return False
+        return True
 
     def holdings(self) -> list[Stock | Fund | Deposit]:
         return [HOLDING.validate_python(doc.to_dict()) for doc in self._holdings().stream()]

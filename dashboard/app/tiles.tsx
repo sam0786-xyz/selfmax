@@ -7,7 +7,7 @@ import { Ring, Sparkline, WeekDots, lastSevenDays } from "./charts";
 import { Training, TrainingWeek, WorkoutHero, preferredPlan } from "./training";
 import { hasDraft } from "./workout-form";
 import { UpNext } from "./today";
-import { Icon, IconName } from "./ui";
+import { Icon, IconName, useSlow, WAKING } from "./ui";
 
 // One-line summaries of each domain for the Today screen, each with its most common action.
 // Shapes mirror the endpoints each tile reads; see the matching domain component for the full types.
@@ -258,7 +258,8 @@ export function Settings() {
 }
 
 function FinanceTile({ finance }: { finance: FinanceTileData }) {
-  if (finance.state === "loading") return <Tile tab="money" icon="finance" title="Finance" value={loading} sub="Balance" />;
+  const slow = useSlow(finance.state === "loading");
+  if (finance.state === "loading") return <Tile tab="money" icon="finance" title="Finance" value={loading} sub={slow ? WAKING : "Balance"} />;
   if (finance.state === "unavailable") return <Tile tab="money" icon="finance" title="Finance" value="—" sub={unavailable} />;
   const { summary } = finance;
   const synced = summary.data_updated_at

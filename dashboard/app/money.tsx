@@ -4,9 +4,9 @@ import { useEffect, useState } from "react";
 import { LineChart } from "./charts";
 import {
   CardAlerts, CardView, CreditCards, Income, InvestmentsCard, ParentsMoneyCard, ParentsView,
-  Portfolio, inr, send, shortDate, statements,
+  Portfolio, inr, send, shortDate,
 } from "./finance";
-import { Skeleton } from "./ui";
+import { Skeleton, Waking } from "./ui";
 
 export type FinanceSummary = {
   current_balance: number; days_left: number; month: string;
@@ -97,28 +97,27 @@ function Overview({ summary: s, alerts, spent }: { summary: FinanceSummary; aler
   const [plan] = source;
   const [portfolio] = useFinance<Portfolio>("portfolio");
   const [hidden, hide] = useState(false);
-  if (!family || !cards || !plan) return <Skeleton lines={5} />;
+  if (!family || !cards || !plan) return <Waking lines={5} />;
   if (family === "error" || cards === "error" || plan === "error")
     return <p className="notice">Some commitments could not load. Refresh to calculate your balance.</p>;
-  const bills = cards.flatMap(view => statements(view).filter(b => b.amount !== b.paid).map(b => ({
-    name: view.card.name, date: b.due_on, amount: b.amount == null ? null : b.amount - b.paid,
-  })));
+  const open = cards.flatMap(view => view.bills.filter(b => b.status !== "paid").map(b => ({ ...b, name: view.card.name })));
+  const bills = open.map(b => ({ name: b.name, date: b.due_on, amount: b.left_paise == null ? null : b.left_paise / 100, verify: b.status === "verify" }));
   const cardDue = total(bills.map(b => b.amount || 0));
   const last = new Date(Number(month().slice(0,4)), Number(month().slice(5)), 0).getDate();
   const recurring = plan.bills.filter(b => b.paid_month !== month());
-  for (const b of recurring) bills.push({ name: b.name, date: month() + "-" + String(Math.min(last,b.day)).padStart(2,"0"), amount:b.amount });
+  for (const b of recurring) bills.push({ name: b.name, date: month() + "-" + String(Math.min(last,b.day)).padStart(2,"0"), amount:b.amount, verify: false });
   bills.sort((a,b) => a.date.localeCompare(b.date));
   const saved = total(plan.goals.map(g => g.amount));
   const committed = cardDue + total(recurring.map(b => b.amount));
   const available = s.current_balance - family.held - committed - saved;
-  const unknown = bills.some(b => b.amount == null) || cards.some(v => !v.latest_due) || alerts.some(a => !cards.some(v => v.card.key === a.key));
+  const unknown = bills.some(b => b.amount == null || b.verify) || cards.some(v => !v.payments_known) || cards.some(v => !v.latest_due) || alerts.some(a => !cards.some(v => v.card.key === a.key));
   const history = s.balance_history;
   const format = (n: number | null | undefined) => hidden ? "••••" : cash(n);
   const funds = [Math.max(available,0), family.held, committed, saved];
   const assets = portfolio && portfolio !== "error" ? portfolio.value : null;
   const outstanding = total(cards.map(v => {
     const a = alerts.find(a => a.key === v.card.key);
-    return Math.max(a ? v.card.limit - a.available_limit : 0, total(v.card.statements.map(b => b.amount - b.paid)));
+    return Math.max(a ? v.card.limit - a.available_limit : 0, total(v.bills.map(b => (b.left_paise ?? 0) / 100)));
   }));
   const worth = assets == null ? null : s.current_balance + assets + (s.reimbursements_due ?? 0) - family.held - outstanding;
   return <div className="money-grid money-overview">
@@ -131,7 +130,7 @@ function Overview({ summary: s, alerts, spent }: { summary: FinanceSummary; aler
         {["Family money", "Unpaid bills", "Savings reserved"].map((label,i) =>
           <div className="cash-line" key={i}><span>{label}</span><strong>{format(funds[i+1])}</strong></div>)}
         <div className="section-head item-total"><span>CFO balance</span><strong>{format(s.current_balance)}</strong></div>
-        {unknown ? <p className="small down">Unconfirmed card bills are excluded. <a href="#money/bills">Check bills</a></p> :
+        {unknown ? <p className="small down">Some card bills or payments are not confirmed. <a href="#money/bills">Check bills</a></p> :
           <p className="small muted">{available < 0 ? "Reserves exceed the balance." : s.days_left > 0 ? format(Math.floor(available/s.days_left)) + " per day for " + s.days_left + " days" : "Check your next income date."}</p>}
       </section>
       <section className="card">
@@ -147,7 +146,7 @@ function Overview({ summary: s, alerts, spent }: { summary: FinanceSummary; aler
     <div className="stack">
       <section className="card money-next">
         <div className="section-head"><h2>Up next</h2><a href="#money/bills" className="text-link">All bills</a></div>
-        {bills.slice(0,4).map((b,i) => <a key={i} href="#money/bills"><time>{shortDate(b.date)}</time><span>{b.name}</span><strong>{b.amount == null ? "Check bill" : format(b.amount)}</strong></a>)}
+        {bills.slice(0,4).map((b,i) => <a key={i} href="#money/bills"><time>{shortDate(b.date)}</time><span>{b.name}</span><strong>{b.verify || b.amount == null ? "Verify" : format(b.amount)}</strong></a>)}
         {!bills.length && <p className="muted small">No open bills recorded.</p>}
         {!!family.owed && <a href="#money/activity"><span>Put back for family</span><strong>{format(family.owed)}</strong></a>}
         {!!s.reimbursements_due && <a href="/v1/finance/cfo" target="_blank" rel="noreferrer"><span>Family owes you</span><strong>{format(s.reimbursements_due)}</strong></a>}
@@ -196,7 +195,7 @@ export function Money({ route, summary, loading, refresh }: {
       </div>
     </div>
     {!loading && !summary && <p className="notice">Personal CFO is unavailable. Bank figures are hidden.</p>}
-    {active === "Overview" && (loading ? <Skeleton /> : summary && <Overview summary={summary} spent={spent} alerts={alerts} />)}
+    {active === "Overview" && (loading ? <Waking /> : summary && <Overview summary={summary} spent={spent} alerts={alerts} />)}
     {active === "Activity" && <div className="money-grid money-activity">
       <div className="stack">
         <section className="card"><h2>Personal spending · {cash(summary ? spent : null)}</h2>

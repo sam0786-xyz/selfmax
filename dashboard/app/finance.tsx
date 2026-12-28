@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { Skeleton } from "./ui";
+import { Skeleton, Waking } from "./ui";
 
 // Mirror IncomeView in app/finance/income.py, and Portfolio and the holding models in app/finance/investments.py.
 type Source = { name: string; amount: number };
@@ -154,10 +154,15 @@ export type CardAlerts = {
 };
 type CardKey = "idfc" | "icici";
 type Emi = { name: string; amount: number; months: number; booked_on: string };
-type CardSettings = { statements: Statement[]; key: CardKey; name: string; limit: number; statement_day: number; due_day: number | null; emis: Emi[] };
+type CardSettings = { revision: number; key: CardKey; name: string; limit: number; statement_day: number; due_day: number | null; emis: Emi[] };
 type EmiStatus = { name: string; months: number; billed: number; installment: number };
-export type Statement = { statement_on: string; due_on: string; amount: number; paid: number };
-export type CardView = { latest_statement: string; latest_due: string | null; statement_on: string; due_on: string | null; collection: number; card: CardSettings; emis: EmiStatus[]; emis_monthly: number; emis_unbilled: number };
+// Mirrors Bill in app/finance/card.py, which alone works out what is owed.
+type BillPayment = { id: string; paid_on: string; amount_paise: number; use: "counted" | "included" | "ignored" | "ask" };
+export type Bill = {
+  statement_on: string; due_on: string; amount: number | null; other: number; left_paise: number | null; excess_paise: number;
+  status: "due" | "partial" | "verify" | "paid"; payments: BillPayment[];
+};
+export type CardView = { bills: Bill[]; payments_known: boolean; latest_due: string | null; statement_on: string; due_on: string | null; collection: number; card: CardSettings; emis: EmiStatus[]; emis_monthly: number; emis_unbilled: number };
 type EmiDraft = { name: string; amount: string; months: string; booked_on: string };
 
 const CARD_KEYS: { key: CardKey; label: string }[] = [
@@ -165,41 +170,90 @@ const CARD_KEYS: { key: CardKey; label: string }[] = [
   { key: "icici", label: "ICICI card" },
 ];
 
-export function statements(view: CardView) {
-  const list = [...view.card.statements];
-  if (view.latest_due && !list.some(s => s.statement_on === view.latest_statement)) {
-    return [{ statement_on: view.latest_statement, due_on: view.latest_due, amount: null, paid: 0 }, ...list];
-  }
-  return list.sort((a,b) => b.statement_on.localeCompare(a.statement_on));
-}
+const BILL_STATUS = { due: "Payment due", partial: "Partially paid", verify: "Payment detected, verify balance", paid: "Fully paid" };
+/** An amount in paise, as rupees. */
+export const paise = (n: number) => exact.format(n / 100);
 
-function BillEditor({ bill, view, reload }: {
-  bill: Omit<Statement,"amount"> & { amount: number | null }; view: CardView; reload: () => Promise<void>;
-}) {
+function BillEditor({ bill, view, reload }: { bill: Bill; view: CardView; reload: () => Promise<void> }) {
   const [error, setError] = useState("");
-  const left = bill.amount == null ? null : bill.amount - bill.paid;
-  const overdue = bill.due_on < localToday() && left !== 0;
-  return <details><summary>
-    <span className={overdue ? "down" : ""}>{left === 0 ? "Paid" : overdue ? left == null ? "Check payment" : "Overdue" : "Due"} · {shortDate(bill.due_on)} · {left == null ? "Enter bill" : exact.format(left) + " left"}</span>
-  </summary>
-  <form className="stack money-form" onSubmit={async e => {
-    e.preventDefault();
-    const form = e.currentTarget;
-    const data = new FormData(form);
-    const failed = await send(`/v1/finance/cards/${view.card.key}/statement`, "PUT", {
-      ...bill, amount: Number(data.get("amount")), paid: Number(data.get("paid")),
-    });
+  const [busy, setBusy] = useState(false);
+  const url = `/v1/finance/cards/${view.card.key}`;
+  const overdue = bill.due_on < localToday() && bill.status !== "paid";
+  const others = view.bills.filter((b) => b.amount !== null && b.statement_on !== bill.statement_on);
+  async function save(path: string, body: object) {
+    setBusy(true);
+    const failed = await send(url + path, "PUT", { ...body, revision: view.card.revision });
     setError(failed ?? "");
-    if (!failed) { form.closest("details")!.open = false; await reload(); }
-  }}>
-    <span>Statement · {longDate(bill.statement_on)}</span>
-    <div className="row even">
-      <label>Total due ₹<input type="number" name="amount" step="0.01" min="0" defaultValue={bill.amount ?? ""} required /></label>
-      <label>Total paid ₹<input type="number" name="paid" step="0.01" min="0" defaultValue={bill.paid} required /></label>
-    </div>
-    <button>Save payment status</button>
-    {error && <p className="error">{error}</p>}
-  </form></details>;
+    if (!failed) await reload();
+    setBusy(false);
+  }
+  const answer = (payment: BillPayment, statement_on: string | null, included = false) => save(`/payments/${payment.id}`, { statement_on, included });
+  return (
+    <details open={bill.status === "verify" || undefined}>
+      <summary>
+        <span className={overdue ? "down" : ""}>
+          {BILL_STATUS[bill.status]} · {overdue ? "was due" : "due"} {shortDate(bill.due_on)}
+          {bill.left_paise === null ? " · Enter bill" : bill.left_paise > 0 ? ` · ${paise(bill.left_paise)} left` : ""}
+        </span>
+      </summary>
+      <form
+        key={view.card.revision}
+        className="stack money-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          save("/statement", {
+            statement_on: bill.statement_on, due_on: bill.due_on, amount: Number(data.get("amount")), other: Number(data.get("other") || 0),
+          });
+        }}
+      >
+        <span>Statement · {longDate(bill.statement_on)}</span>
+        {bill.payments.map((p) => (
+          <div key={p.id} className="stack">
+            <span className="small">
+              {paise(p.amount_paise)} paid {shortDate(p.paid_on)} ·{" "}
+              {{ counted: "from a bank email", included: "already in other payments", ignored: "not counted", ask: "from a bank email" }[p.use]}
+            </span>
+            {p.use === "ask" && bill.amount === null && <span className="small muted">Enter the bill to check this payment against it.</span>}
+            {p.use === "ask" && bill.amount !== null && <strong className="small">Which bill was this payment for?</strong>}
+            {bill.amount !== null && (
+              <div className="chips">
+                {p.use !== "counted" && (
+                  <button type="button" className="chip" disabled={busy} onClick={() => answer(p, bill.statement_on)}>
+                    {bill.other > 0 ? "This bill, a separate payment" : "This bill"}
+                  </button>
+                )}
+                {bill.other > 0 && p.use !== "included" && (
+                  <button type="button" className="chip" disabled={busy} onClick={() => answer(p, bill.statement_on, true)}>
+                    Already in other payments
+                  </button>
+                )}
+                {others.map((b) => (
+                  <button key={b.statement_on} type="button" className="chip" disabled={busy} onClick={() => answer(p, b.statement_on)}>
+                    {shortDate(b.statement_on)} statement
+                  </button>
+                ))}
+                {p.use !== "ignored" && (
+                  <button type="button" className="chip" disabled={busy} onClick={() => answer(p, null)}>
+                    Not for a bill
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+        {bill.excess_paise > 0 && <p className="small muted">{paise(bill.excess_paise)} more than this bill was paid.</p>}
+        {!view.payments_known && bill.status !== "paid" && <p className="small muted">Newer bank payments unavailable. This may already be paid.</p>}
+        <div className="row even">
+          <label>Total due ₹<input type="number" name="amount" step="0.01" min="0" defaultValue={bill.amount ?? ""} required /></label>
+          <label>Other payments ₹<input type="number" name="other" step="0.01" min="0" defaultValue={bill.other || ""} placeholder="0" /></label>
+        </div>
+        <p className="small muted">Payments the bank emails appear here by themselves. Add only the others.</p>
+        <button disabled={busy}>Save bill</button>
+        {error && <p className="error" role="alert">{error}</p>}
+      </form>
+    </details>
+  );
 }
 
 export function CreditCards({ alerts }: { alerts: CardAlerts[] }) {
@@ -214,7 +268,7 @@ export function CreditCards({ alerts }: { alerts: CardAlerts[] }) {
     load();
   }, [load]);
 
-  if (views === null) return null;
+  if (views === null) return <Waking />;
   if (views === "error") return <p className="muted small">Card settings are unavailable right now.</p>;
   return (
     <>
@@ -224,9 +278,8 @@ export function CreditCards({ alerts }: { alerts: CardAlerts[] }) {
         <strong>{view.card.name}</strong>
         {!view.latest_due && <p className="small muted">Add the payment due day in card settings.</p>}
         {view.due_on && view.latest_due !== view.due_on && <p className="small muted">Next due date · {shortDate(view.due_on)}</p>}
-        {statements(view).map(bill => <BillEditor key={bill.statement_on} bill={bill} view={view} reload={load} />)}
+        {view.bills.map(bill => <BillEditor key={bill.statement_on} bill={bill} view={view} reload={load} />)}
         {view.collection > 0 && <p>EMIs to collect · {inr.format(view.collection)}</p>}
-        {alerts.find(a => a.key === view.card.key)?.last_payment_on && <p className="small muted">Last payment alert · {shortDate(alerts.find(a => a.key === view.card.key)!.last_payment_on!)}. Confirm the total paid above.</p>}
       </div>)}
       <h2>Limits &amp; settings</h2>
       {CARD_KEYS.map(({ key, label }) => (
@@ -265,6 +318,7 @@ function CreditCard({ cardKey, label, view, alerts, reload }: CardProps) {
       limit: Number(draft.limit),
       statement_day: Number(draft.statement_day),
       due_day: num(draft.due_day),
+      revision: card?.revision ?? 0,
       emis: emis
         .filter((e) => e.name.trim())
         .map((e) => ({ name: e.name.trim(), amount: Number(e.amount), months: Number(e.months), booked_on: e.booked_on })),

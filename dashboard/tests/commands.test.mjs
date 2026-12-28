@@ -123,6 +123,26 @@ test("growth, bills and skin commands use domain records", async (t) => {
   await assert.rejects(stale.save, /changed/);
 });
 
+test("card answer repeats the shared bill status", async (t) => {
+  const bill = (status, left_paise) => ({ status, left_paise, due_on: "2027-01-10" });
+  const card = (name, bills, payments_known = true) => ({ card: { name, due_day: 10 }, bills, payments_known });
+  server(t, {
+    "/v1/finance/cards": [
+      card("One", [bill("paid", 0)]),
+      card("Two", [bill("partial", 23456)]),
+      card("Three", [bill("verify", 500000)]),
+      card("Four", [bill("due", null)], false),
+    ],
+  });
+  const { detail } = await ask("When is my card due?");
+  assert.deepEqual(detail.split("\n"), [
+    "One · Fully paid",
+    "Two · ₹234.56 due 2027-01-10",
+    "Three · ₹5,000 due 2027-01-10 · Payment detected, verify balance",
+    "Four · Bill not entered due 2027-01-10 · Newer bank payments unavailable",
+  ]);
+});
+
 test("daily briefing survives an unavailable domain", async (t) => {
   server(t, { "/v1/body/plan": { rest: true } });
   const r = await ask("Summarize my day");

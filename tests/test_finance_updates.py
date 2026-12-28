@@ -1,9 +1,5 @@
-from datetime import date
-
 from app.finance import imports
-from app.finance.recommendations import propose
 from tests.conftest import AUTH
-from tests.test_finance_card import NOW, summary
 from tests.test_finance_investments import FUND, STOCK, add, store  # noqa: F401
 
 BASE = "/v1/finance"
@@ -73,24 +69,6 @@ def test_screenshot_is_authenticated_and_preview_only(client, store, monkeypatch
     assert "cost" not in imports.screenshot_rows("ALPHA Qty 10 LTP 125", "stock")[0]
     csv = "Trade Date,Stock Code,Action,Quantity,Price\n02-Dec-2026,ALPHA,Sell,3,102.50"
     assert imports.trade_rows(csv) == [{"name": "ALPHA", "quantity": 3, "side": "sell", "cost": 102.50, "day": "2026-12-02"}]
-
-
-def test_overdue_statement_survives_rollover_and_payment_alert(client, store):  # noqa: F811
-    url = BASE + "/cards/idfc"
-    settings = dict(name="IDFC FIRST", limit=10000, statement_day=22, due_day=10)
-    client.put(url, headers=AUTH, json=settings)
-    bill = dict(statement_on="2026-10-22", due_on="2026-11-10", amount=3000, paid=1000)
-    assert client.put(url + "/statement", headers=AUTH, json=bill).is_success
-    result = client.put(url, headers=AUTH, json=settings).json()
-    assert result["card"]["statements"] == [bill]
-    assert result["latest_due"] == "2026-12-10"
-    today = date(2026, 12, 10)
-    alerts = summary(last_payment_on="2026-11-01")
-    titles = [r.title for r in propose(alerts, today, NOW, settings=store.cards())]
-    assert any("2,000 overdue" in t for t in titles)
-    assert client.put(url + "/statement", headers=AUTH, json={**bill, "paid": 3001}).status_code == 422
-    assert client.put(url + "/statement", headers=AUTH, json={**bill, "paid": 3000}).is_success
-    assert not any("overdue" in r.title for r in propose(alerts, today, NOW, settings=store.cards()))
 
 
 def test_undo_trade_restores_fund_and_gain(client, store):  # noqa: F811

@@ -24,7 +24,7 @@ from app.skin import recommendations as skin
 
 logger = logging.getLogger("selfmax")
 
-AGENT_TIMEOUT_S = 8
+AGENT_TIMEOUT_S = 20  # longer than the CFO may take to answer when it has to start first
 
 router = APIRouter(dependencies=[Depends(require_access)])
 

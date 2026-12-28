@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from app.finance import client as finance_client
 from app.finance import prices, routes
 from app.finance.investments import DepositIn, deposit_value
 from app.finance.prices import PricesUnavailable, Quote, parse_amfi, parse_bhavcopy, search_funds, search_stocks
@@ -182,8 +183,11 @@ class MemoryFinance:
     def cards(self):
         return list((self.card_doc or {}).values())
 
-    def put_card(self, card):
-        self.card_doc = {**(self.card_doc or {}), card.key: card}
+    def replace_card(self, card, previous):
+        if (self.card_doc or {}).get(card.key) != previous:
+            return False
+        self.card_doc = {**(self.card_doc or {}), card.key: card.model_copy(deep=True)}
+        return True
 
     def parents_entries(self):
         return list(self.parents_docs.values())
@@ -207,12 +211,17 @@ class MemoryFinance:
         self.price_doc = cache
 
 
+async def no_cfo():
+    raise finance_client.FinanceUnavailable("test")
+
+
 @pytest.fixture
 def store(client, monkeypatch):
     memory = MemoryFinance()
     monkeypatch.setattr(routes, "_now", lambda: NOW)
     monkeypatch.setattr(prices, "_kept", {})
     monkeypatch.setattr(prices, "download", lambda url: AMFI.encode() if url == prices.AMFI_URL else BHAV)
+    monkeypatch.setattr(finance_client, "fetch_summary", no_cfo)
     client.app.dependency_overrides[get_finance_store] = lambda: memory
     yield memory
     client.app.dependency_overrides.clear()

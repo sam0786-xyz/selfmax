@@ -4,6 +4,7 @@ import json
 import httpx
 import pytest
 
+from app import today
 from app.finance import client as finance_client
 from app.finance.client import FinanceSummary, FinanceUnavailable, fetch_summary
 from app.platform import config
@@ -97,6 +98,42 @@ class TestClient:
 
         with pytest.raises(FinanceUnavailable):
             fetch(httpx.MockTransport(handler))
+
+
+class TestSharedRequest:
+    """Opening the dashboard asks for the summary three times at once: the CFO is asked once."""
+
+    def test_callers_share_a_running_request_and_a_later_one_asks_again(self, configured):
+        seen = []
+
+        async def slow(request):
+            seen.append(request.url.host)
+            await asyncio.sleep(0.02)
+            return cfo_transport().handler(request)
+
+        async def scenario():
+            transport = httpx.MockTransport(slow)
+            impatient = asyncio.create_task(asyncio.wait_for(fetch_summary(transport), 0.01))
+            answers = await asyncio.gather(fetch_summary(transport), fetch_summary(transport))
+            with pytest.raises(TimeoutError):
+                await impatient  # giving up did not stop it for the others
+            assert [a.current_balance for a in answers] == [4200, 4200] and seen.count("cfo.example.com") == 1
+            await fetch_summary(transport)
+            assert seen.count("cfo.example.com") == 2
+
+        asyncio.run(scenario())
+
+    def test_a_failure_is_not_reused(self, configured):
+        async def scenario():
+            with pytest.raises(FinanceUnavailable):
+                await fetch_summary(cfo_transport(summary_status=503))
+            assert (await fetch_summary(cfo_transport())).current_balance == 4200
+
+        asyncio.run(scenario())
+
+    def test_waits_for_a_sleeping_cfo(self):
+        assert finance_client.CFO_TIMEOUT_S >= 15
+        assert today.AGENT_TIMEOUT_S > finance_client.METADATA_TIMEOUT_S + finance_client.CFO_TIMEOUT_S
 
 
 class TestRoute:
