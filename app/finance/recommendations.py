@@ -57,6 +57,8 @@ def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0
         )
 
     spent = sum(summary.spending_by_category.values())
+    if summary.personal_spending_by_category is not None:
+        spent = sum(summary.personal_spending_by_category.values()) + sum(c.spent_this_month for c in summary.all_cards())
     days_elapsed = today.day
     if summary.spending_complete and summary.month == today.strftime("%Y-%m") and days_elapsed >= PACE_FROM_DAY and spent > 0:
         per_day = spent / days_elapsed
@@ -71,7 +73,7 @@ def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0
                     f"At this pace, your balance runs out about {short:.0f} days early",
                     f"You have spent {_inr(spent)} in {days_elapsed} days this month ({_inr(per_day)} a day). "
                     f"At that rate {_inr(summary.current_balance)} lasts about {lasts:.0f} days, and {summary.days_left} days are left.",
-                    "Bank debits this month divided by the days so far, compared with the CFO balance and days left.",
+                    "Personal spending this month divided by the days so far, compared with the CFO balance and days left.",
                     evidence,
                     now,
                     priority=Priority.HIGH if summary.current_balance <= 0 else Priority.NORMAL,
@@ -86,7 +88,7 @@ def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0
                     f"At this pace, you spend about {_inr(projected - income)} more than you earn this month",
                     f"You have spent {_inr(spent)} in {days_elapsed} days ({_inr(per_day)} a day). "
                     f"At that rate the month comes to about {_inr(projected)}, against {_inr(income)} of income.",
-                    "Bank debits this month divided by the days so far, times the days in the month, compared with your income plan.",
+                    "Personal spending this month divided by the days so far, times the days in the month, compared with your income plan.",
                     evidence,
                     now,
                 )
@@ -94,6 +96,18 @@ def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0
     alerts = {c.key: c for c in summary.all_cards()}
     for card in settings:
         recommendations += _collect_emis(card, today, now)
+        for bill in card.statements:
+            days = (bill.due_on - today).days
+            if bill.amount > bill.paid and days <= 7:
+                stage = days if days in (7, 3, 1, 0) else "late" if days < 0 else "open"
+                recommendations.append(review(
+                    Domain.FINANCE, f"finance.statement:{card.key}:{bill.statement_on}:{stage}",
+                    f"{card.name} · {_inr(bill.amount - bill.paid)} {'overdue' if days < 0 else 'due ' + bill.due_on.strftime('%d %b')}",
+                    f"Recorded payments total {_inr(bill.paid)}. Check the remaining balance in Bills.",
+                    "Statement and payments confirmed in Money.",
+                    [Evidence(source="finance/card", description="Saved statement", observed_at=None)],
+                    now, priority=Priority.HIGH if days <= 2 else Priority.NORMAL,
+                ))
         if card.key in alerts:
             recommendations += _card(card, alerts[card.key], today, now)
     return recommendations
@@ -130,15 +144,17 @@ def _card(card: Card, alerts: CardSummary, today: date, now: datetime) -> list[R
     statement = last_statement(card, today)
     due = due_date(card, statement)
     recommendations = []
-    paid = alerts.last_payment_on is not None and alerts.last_payment_on > statement
+    recorded = any(s.statement_on == statement for s in card.statements)
+    payment_seen = alerts.last_payment_on is not None and alerts.last_payment_on > statement
 
     # Only statements after the CFO started reading alerts: an earlier "statement" may predate the card.
-    if due is not None and not paid and alerts.tracking_since.date() < statement and 0 <= (due - today).days <= BILL_NOTICE_DAYS:
+    if due is not None and not recorded and alerts.tracking_since.date() < statement and 0 <= (due - today).days <= BILL_NOTICE_DAYS:
         recommendations.append(
             review(
                 Domain.FINANCE,
                 f"finance.card_bill:{statement}" if card.key == "idfc" else f"finance.card_bill:{card.key}:{statement}",
-                f"Pay your {card.name} bill in full by {due.day} {due:%b}",
+                (f"Verify your {card.name} payment by {due.day} {due:%b}" if payment_seen
+                 else f"Pay your {card.name} bill in full by {due.day} {due:%b}"),
                 f"Pay the total amount due on the {statement.day} {statement:%b} statement (in the card's app), not just the minimum. "
                 f"The card's balance today is about {_inr(max(balance, 0))}, including anything spent since the statement.",
                 "Paying the full statement balance by the due date avoids interest and late fees, and builds your repayment record. "

@@ -3,7 +3,7 @@ by the user, then stored. Photos are never stored. Totals are computed in code,
 not by the model."""
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -133,6 +133,9 @@ class Targets(StrictModel):
     """Daily nutrition targets, set by the user. Unset targets are not checked. Protein is a
     minimum to reach; calories, carbs and fat are limits to stay under."""
 
+    goal: Literal["Fat loss", "Muscle gain", "Recomposition", "Maintenance", "Performance"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     calories_kcal: float | None = Field(default=None, ge=500, le=10000)
     protein_g: float | None = Field(default=None, ge=10, le=500)
     carbs_g: float | None = Field(default=None, ge=20, le=1000)

@@ -1,8 +1,11 @@
 """Firestore storage for Finance. The Finance module owns the `finance_*` collections;
 no other module reads or writes them. Bank transactions and the balance stay in the CFO."""
 
+from google.api_core.exceptions import FailedPrecondition
+from google.cloud import firestore as fs
+
 from app.finance.card import Card
-from app.finance.income import Income
+from app.finance.income import Income, Plan
 from app.finance.investments import HOLDING, Deposit, Fund, PriceCache, Stock
 from app.finance.parents import Entry, OnHand
 from app.platform import firestore
@@ -18,6 +21,13 @@ PARENTS_ON_HAND = "finance_parents_on_hand"
 class FinanceStore:
     def _holdings(self):
         return firestore.client().collection(HOLDINGS)
+
+    def plan(self) -> Plan:
+        doc = firestore.client().collection(INCOME).document("plan").get()
+        return Plan.model_validate(doc.to_dict()) if doc.exists else Plan()
+
+    def put_plan(self, plan: Plan):
+        firestore.client().collection(INCOME).document("plan").set(plan.model_dump(mode="json"))
 
     def income(self) -> Income | None:
         snapshot = firestore.client().collection(INCOME).document("current").get()
@@ -38,6 +48,17 @@ class FinanceStore:
 
     def put_holding(self, holding: Stock | Fund | Deposit) -> None:
         self._holdings().document(holding.id).set(holding.model_dump(mode="json"))
+
+    def replace_holding(self, old, updated) -> bool:
+        ref = self._holdings().document(old.id)
+        doc = ref.get()
+        if not doc.exists or HOLDING.validate_python(doc.to_dict()) != old:
+            return False
+        try:
+            ref.update(updated.model_dump(mode="json"), option=fs.LastUpdateOption(doc.update_time))
+        except FailedPrecondition:
+            return False
+        return True
 
     def delete_holding(self, holding_id: str) -> bool:
         document = self._holdings().document(holding_id)

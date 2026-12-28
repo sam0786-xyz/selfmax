@@ -4,11 +4,11 @@ import base64
 import binascii
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
-from app.body import checkins, insights, meals, plan
+from app.body import checkins, insights, meals, plan, recovery
 from app.body.checkins import CheckIn, CheckInIn
 from app.body.exercises import CATALOGUE, CatalogueEntry
 from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto, MealRecheck, Targets
@@ -18,6 +18,7 @@ from app.body.store import (
     TrainingStore,
     get_checkin_store,
     get_meal_store,
+    get_recovery_store,
     get_store,
     get_targets_store,
     get_training_store,
@@ -34,7 +35,7 @@ from app.body.workouts import (
     summarize_progress,
     summarize_splits,
 )
-from app.platform import config, model
+from app.platform import config, model, ocr
 from app.platform.auth import require_access
 from app.platform.images import InvalidImage
 from app.platform.schemas import Domain, Provenance
@@ -321,3 +322,50 @@ def get_targets(store: TargetsStore = Depends(get_targets_store)) -> Targets:
 def put_targets(body: Targets, store: TargetsStore = Depends(get_targets_store)) -> Targets:
     store.set(body)
     return body
+
+
+@router.post("/recovery/preview")
+def preview_recovery(body: recovery.Screenshot):
+    return recovery.preview(ocr.read_image(body.data), _today())
+
+
+@router.get("/recovery")
+def get_recovery(
+    store: DatedStore[recovery.Reading] = Depends(get_recovery_store),
+    food: DatedStore[Meal] = Depends(get_meal_store),
+    targets: TargetsStore = Depends(get_targets_store),
+):
+    return recovery.report(_today(), store.recent(28), meals.daily_totals(food.recent(MEALS_WINDOW), 28), targets.get())
+
+
+@router.put("/recovery")
+def save_recovery(
+    body: recovery.ReadingIn, store: DatedStore[recovery.Reading] = Depends(get_recovery_store),
+    food: DatedStore[Meal] = Depends(get_meal_store),
+) -> recovery.Reading:
+    today = _today()
+    if not today - timedelta(days=27) <= body.day <= today:
+        raise HTTPException(422, "Choose a date within the last 28 days.")
+    key = body.day.isoformat()
+    old = store.get(key)
+    if body.revision != (old.revision if old else 0):
+        raise HTTPException(409, "The reading changed. Reload before editing.")
+    fields = body.metrics.model_dump(exclude_unset=True)
+    metrics = old.metrics.model_copy(update=fields) if old else body.metrics
+    burned = metrics.burned()
+    if burned is not None and burned < max(metrics.active_kcal or 0, metrics.resting_kcal or 0):
+        raise HTTPException(422, "Total energy must include resting and active calories.")
+    if body.complete:
+        logged = next((d for d in meals.daily_totals(food.recent(MEALS_WINDOW), 28) if d.eaten_on == body.day), None)
+        if not burned or not logged or logged.calories_kcal != body.food_kcal:
+            raise HTTPException(422, "Check the meals and full-day calories burned before confirming this day.")
+    if not old and not metrics.model_dump(exclude_none=True):
+        raise HTTPException(422, "Enter a reading first.")
+    record = recovery.Reading(
+        id=key, domain=Domain.BODY, owner=config.OWNER, schema_version=1, created_at=old.created_at if old else datetime.now(UTC),
+        provenance=Provenance.USER_ENTERED, day=body.day, metrics=metrics, revision=body.revision + 1,
+        complete=body.complete, food_kcal=body.food_kcal if body.complete else None,
+    )
+    if not store.replace(record, old):
+        raise HTTPException(409, "The reading changed. Reload before editing.")
+    return record

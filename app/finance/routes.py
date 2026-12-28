@@ -5,9 +5,10 @@ import uuid
 from datetime import UTC, date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.responses import RedirectResponse
 
 from app.finance import card as cards
-from app.finance import client, investments, parents, prices
+from app.finance import client, imports, investments, parents, prices
 from app.finance import income as plan
 from app.finance.card import Card, CardIn, CardKey, CardView
 from app.finance.client import FinanceSummary, FinanceUnavailable
@@ -42,6 +43,13 @@ def _record(**fields) -> dict:
     }
 
 
+@router.get("/cfo")
+def open_cfo():
+    if not config.CFO_BASE_URL:
+        raise HTTPException(503, "Personal CFO is not configured.")
+    return RedirectResponse(config.CFO_BASE_URL.rstrip("/") + "/#feedFilters")
+
+
 @router.get("/summary", response_model=FinanceSummary)
 async def finance_summary() -> FinanceSummary:
     try:
@@ -67,6 +75,17 @@ def put_income(body: IncomeIn, store: FinanceStore = Depends(get_finance_store))
     return plan.view(income)
 
 
+@router.get("/plan")
+def get_plan(store: FinanceStore = Depends(get_finance_store)) -> plan.Plan:
+    return store.plan()
+
+
+@router.put("/plan")
+def save_plan(body: plan.Plan, store: FinanceStore = Depends(get_finance_store)) -> plan.Plan:
+    store.put_plan(body)
+    return body
+
+
 # --- Credit card ---
 
 
@@ -79,9 +98,26 @@ def get_cards(store: FinanceStore = Depends(get_finance_store)) -> list[CardView
 def put_card(key: CardKey, body: CardIn, store: FinanceStore = Depends(get_finance_store)) -> CardView:
     emis = [e.model_copy(update={"name": e.name.strip()}) for e in body.emis]
     fields = {**body.model_dump(), "name": body.name.strip(), "emis": emis}
+    previous = next((c for c in store.cards() if c.key == key), None)
     card = Card(**_record(id="current" if key == "idfc" else key, key=key, schema_version=cards.SCHEMA_VERSION, **fields))
+    if previous:
+        card.created_at = previous.created_at
+        card.statements = previous.statements
     store.put_card(card)
     return cards.view(card, _now().date())
+
+
+@router.put("/cards/{key}/statement")
+def record_statement(key: CardKey, body: cards.Statement, store: FinanceStore = Depends(get_finance_store)) -> CardView:
+    card = next((c for c in store.cards() if c.key == key), None)
+    if not card:
+        raise HTTPException(404, "Save card settings first.")
+    today = _now().date()
+    if body.statement_on > today:
+        raise HTTPException(422, "That statement has not been issued yet.")
+    card.statements = [s for s in card.statements if s.statement_on != body.statement_on] + [body]
+    store.put_card(card)
+    return cards.view(card, today)
 
 
 # --- Money held for parents ---
@@ -106,13 +142,26 @@ def add_parents_entry(body: EntryIn, store: FinanceStore = Depends(get_finance_s
     entries = store.parents_entries()
     if reason := parents.problem(entries, body):
         raise HTTPException(status_code=422, detail=reason)
-    entry = Entry(**_record(id=uuid.uuid4().hex, schema_version=parents.SCHEMA_VERSION, **{**body.model_dump(), "note": body.note.strip()}))
+    now = parents.view(entries, store.parents_on_hand())
+    if body.kind in (parents.Kind.DIRECT, parents.Kind.RESTORE) and (now.owed is None or body.amount > now.owed):
+        raise HTTPException(422, "Check the amount still to put back. Update the cash count if needed.")
+    if body.kind == parents.Kind.DRAW and (now.on_hand is None or body.amount > now.held):
+        raise HTTPException(422, "Check your family cash balance first.")
+    if body.kind in (parents.Kind.HOUSEHOLD, parents.Kind.GAVE_BACK, parents.Kind.DRAW):
+        if now.on_hand is not None and body.amount > now.on_hand:
+            raise HTTPException(422, "That exceeds the family cash you have. Use Repay directly for your own money.")
+    fields = {**body.model_dump(), "note": body.note.strip()}
+    entry = Entry(automatic=True, **_record(id=uuid.uuid4().hex, schema_version=parents.SCHEMA_VERSION, **fields))
     store.put_parents_entry(entry)
     return parents.view([*entries, entry], store.parents_on_hand())
 
 
 @router.delete("/parents/entries/{entry_id}", status_code=204)
 def delete_parents_entry(entry_id: str = Path(pattern=RECORD_ID), store: FinanceStore = Depends(get_finance_store)) -> None:
+    remaining = [e for e in store.parents_entries() if e.id != entry_id]
+    after = parents.view(remaining, store.parents_on_hand())
+    if min(after.balances.values()) < 0 or (after.on_hand or 0) < 0:
+        raise HTTPException(409, "Undo the later payments first.")
     if not store.delete_parents_entry(entry_id):
         raise HTTPException(status_code=404, detail="Entry not found.")
 
@@ -186,6 +235,8 @@ def _holding_or_404(store: FinanceStore, holding_id: str) -> Stock | Fund | Depo
 @router.post("/holdings", status_code=201)
 def create_holding(body: HoldingIn, store: FinanceStore = Depends(get_finance_store)) -> Stock | Fund | Deposit:
     _check_listed(body)
+    if body.kind != "fd" and any(investments.market_key(h) == investments.market_key(body) for h in store.holdings()):
+        raise HTTPException(409, "Already tracked. Update the existing position instead.")
     holding = HOLDING.validate_python({**_record(id=uuid.uuid4().hex), **body.model_dump()})
     store.put_holding(holding)
     return holding
@@ -198,12 +249,58 @@ def replace_holding(
     old = _holding_or_404(store, holding_id)
     _check_listed(body)
     holding = HOLDING.validate_python({**_record(id=old.id, created_at=old.created_at), **body.model_dump()})
-    store.put_holding(holding)
+    if old.kind != body.kind or investments.market_key(old) != investments.market_key(holding):
+        raise HTTPException(422, "Add a separate holding for a different investment.")
+    if isinstance(old, Stock | Fund):
+        holding.trades = old.trades
+        if old.trades:
+            before = (old.quantity, old.avg_price) if isinstance(old, Stock) else (old.units, old.invested)
+            after = (holding.quantity, holding.avg_price) if isinstance(holding, Stock) else (holding.units, holding.invested)
+            if before != after:
+                raise HTTPException(409, "Use a trade or a snapshot to change this position.")
+    if not store.replace_holding(old, holding):
+        raise HTTPException(409, "This holding changed. Refresh and try again.")
     return holding
+
+
+@router.post("/holdings/{holding_id}/trades")
+def record_trade(
+    body: investments.TradeIn, holding_id: str = Path(pattern=RECORD_ID), store: FinanceStore = Depends(get_finance_store)
+):
+    old = _holding_or_404(store, holding_id)
+    if not isinstance(old, Stock | Fund):
+        raise HTTPException(422, "Choose a stock or mutual fund.")
+    try:
+        updated = investments.trade(old, body, _now().date())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc) if type(exc) is ValueError else "Check the resulting quantity and cost.")
+    if not store.replace_holding(old, updated):
+        raise HTTPException(409, "This holding changed. Refresh and try again.")
+    return updated
+
+
+@router.delete("/holdings/{holding_id}/trades/latest")
+def undo_trade(
+    revision: int = Query(ge=1), holding_id: str = Path(pattern=RECORD_ID), store: FinanceStore = Depends(get_finance_store)
+):
+    old = _holding_or_404(store, holding_id)
+    if not isinstance(old, Stock | Fund) or len(old.trades) != revision:
+        raise HTTPException(409, "Refresh the trade history before undoing.")
+    last = old.trades[-1]
+    if isinstance(old, Stock):
+        values = dict(quantity=last.previous_quantity, avg_price=last.previous_cost)
+    else:
+        values = dict(units=last.previous_quantity, invested=last.previous_cost)
+    updated = type(old).model_validate({**old.model_dump(), **values, "trades": old.trades[:-1]})
+    if not store.replace_holding(old, updated):
+        raise HTTPException(409, "The position changed. Refresh and try again.")
+    return updated
 
 
 @router.delete("/holdings/{holding_id}", status_code=204)
 def delete_holding(holding_id: str = Path(pattern=RECORD_ID), store: FinanceStore = Depends(get_finance_store)) -> None:
+    if getattr(_holding_or_404(store, holding_id), "trades", []):
+        raise HTTPException(409, "This holding has a history. Use Sell to close it.")
     if not store.delete_holding(holding_id):
         raise HTTPException(status_code=404, detail="Holding not found.")
 
@@ -226,3 +323,14 @@ def search_stocks(q: str = Query(min_length=1, max_length=40)) -> list[Instrumen
 def search_funds(q: str = Query(min_length=2, max_length=60)) -> list[Instrument]:
     """Mutual fund schemes by name; each plan and option has its own scheme code."""
     return _search(prices.funds, prices.search_funds, q)
+
+
+@router.post("/portfolio/preview")
+def preview_holdings(body: imports.Upload) -> list[dict]:
+    if body.kind == "trades":
+        rows = imports.trade_rows(body.data)
+    else:
+        rows = imports.screenshot_rows(imports.read_image(body.data), body.kind)
+    if not rows:
+        raise HTTPException(422, "Include names, quantities and cost labels in your screenshot, or use the equity Trade Book CSV.")
+    return rows

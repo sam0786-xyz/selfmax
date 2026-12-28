@@ -30,3 +30,16 @@ def view(income: Income | None) -> IncomeView:
     sources = income.sources if income else []
     return IncomeView(sources=sources, total=sum(s.amount for s in sources))
 
+
+class Goal(Source):
+    target: int = Field(gt=0, le=100_000_000)
+
+
+class Recurring(Source):
+    day: int = Field(ge=1, le=31)
+    paid_month: str = Field(default="", pattern=r"^$|^\d{4}-(0[1-9]|1[0-2])$")
+
+
+class Plan(StrictModel):
+    goals: list[Goal] = Field(default_factory=list, max_length=30)
+    bills: list[Recurring] = Field(default_factory=list, max_length=50)

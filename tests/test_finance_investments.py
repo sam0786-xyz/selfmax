@@ -170,6 +170,12 @@ class MemoryFinance:
     def put_holding(self, holding):
         self.holding_docs[holding.id] = holding
 
+    def replace_holding(self, old, updated):
+        if self.holding_docs.get(old.id) != old:
+            return False
+        self.put_holding(updated)
+        return True
+
     def delete_holding(self, holding_id):
         return self.holding_docs.pop(holding_id, None) is not None
 

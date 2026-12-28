@@ -61,6 +61,9 @@ class FinanceSummary(_Contract):
     month: str
     spending_by_category: dict[str, int]
     spending_complete: bool
+    personal_spending_by_category: dict[str, int] | None = None
+    income_received: int | None = None
+    reimbursements_due: int | None = None
     pending_review_count: int
     data_updated_at: AwareDatetime | None
     card: CardSummary | None = None  # added within v1: the IDFC card; absent from CFOs that do not read card alerts

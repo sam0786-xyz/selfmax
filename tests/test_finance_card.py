@@ -158,14 +158,14 @@ def test_card_use_names_the_emis_and_own_use():
     assert "About ₹60,000 of it is EMIs not yet billed" in use.summary and "your own use is about ₹1,000" in use.summary
 
 
-def test_no_bill_reminder_once_the_statement_is_paid():
+def test_payment_alert_requires_confirmation():
     def bill_titles(last_payment_on):
         data = summary().model_dump(mode="json") | {"cards": [icici_alerts(available=99000, last_payment_on=last_payment_on)]}
         return [r.title for r in propose(FinanceSummary.model_validate(data), date(2027, 1, 2), NOW, settings=[icici(emis=[])])]
 
     assert bill_titles(None) == ["Pay your Other Card bill in full by 5 Jan"]
     assert bill_titles("2026-12-17") == ["Pay your Other Card bill in full by 5 Jan"]  # paid before the 18 Dec statement
-    assert bill_titles("2026-12-20") == []
+    assert bill_titles("2026-12-20") == ["Verify your Other Card payment by 5 Jan"]
 
 
 def test_older_cfo_sends_only_the_idfc_card():

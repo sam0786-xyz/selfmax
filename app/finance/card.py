@@ -11,7 +11,7 @@ import calendar
 from datetime import date
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.platform.schemas import Record, StrictModel
 
@@ -38,7 +38,21 @@ class CardIn(StrictModel):
     emis: list[Emi] = Field(default_factory=list, max_length=10)
 
 
+class Statement(StrictModel):
+    statement_on: date
+    due_on: date
+    amount: float = Field(ge=0, le=10_000_000, multiple_of=0.01)
+    paid: float = Field(ge=0, le=10_000_000, multiple_of=0.01)
+
+    @model_validator(mode="after")
+    def check_paid(self):
+        if self.paid > self.amount or self.due_on <= self.statement_on:
+            raise ValueError("Check the payment and due date.")
+        return self
+
+
 class Card(Record, CardIn):
+    statements: list[Statement] = []
     key: CardKey = "idfc"  # saved before there were several cards: the IDFC card
 
 
@@ -107,6 +121,8 @@ class EmiStatus(StrictModel):
 
 
 class CardView(StrictModel):
+    latest_statement: date
+    latest_due: date | None
     card: Card
     statement_on: date
     due_on: date | None
@@ -126,6 +142,7 @@ def view(card: Card, today: date) -> CardView:
         statement = _on(*_next_month(statement.year, statement.month), card.statement_day)
         due = due_date(card, statement)
     return CardView(
+        latest_statement=last_statement(card, today), latest_due=due_date(card, last_statement(card, today)),
         card=card, statement_on=statement, due_on=due,
         collection=round(sum(installment(e) for e, _ in on_statement(card, statement))),
         emis=statuses,

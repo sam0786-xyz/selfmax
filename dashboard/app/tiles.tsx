@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Energy } from "./recovery";
 import { Ring, Sparkline, WeekDots, lastSevenDays } from "./charts";
 import { Training, TrainingWeek, WorkoutHero, preferredPlan } from "./training";
 import { hasDraft } from "./workout-form";
@@ -168,6 +169,7 @@ export function Tiles({ finance, review }: { finance: FinanceTileData; review: b
         </section>
       </div>
       <div className="stack">
+        <Energy review={review} />
         <MealsTile review={review} />
         <div className="tiles">
           <SkinTile />
@@ -333,7 +335,7 @@ function MealsTile({ review }: { review: boolean }) {
         <div className="section-head small muted">
           <span>
             {targets.calories_kcal
-              ? `${round(Math.abs(targets.calories_kcal - kcal))} kcal ${kcal > targets.calories_kcal ? "over" : "left"}`
+              ? `${round(Math.abs(targets.calories_kcal - kcal))} kcal ${kcal > targets.calories_kcal ? "above food target" : "to food target"}`
               : "Set a calorie target"}
           </span>
           <span>{targets.protein_g ? `${round(Math.max(0, targets.protein_g - average("protein_g")))} g protein to go` : ""}</span>

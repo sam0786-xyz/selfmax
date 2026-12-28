@@ -13,7 +13,8 @@ type StockIn = ManualPrice & { kind: "stock"; symbol: string; name: string; quan
 type FundIn = ManualPrice & { kind: "fund"; scheme_code: string; name: string; invested: number; units: number | null };
 type DepositIn = { kind: "fd"; name: string; principal: number; rate: number; start_date: string; maturity_date: string; interest_paid_out: boolean };
 type HoldingIn = StockIn | FundIn | DepositIn;
-type Holding = HoldingIn & { id: string };
+type Trade = { side: "buy" | "sell" | "snapshot"; price: number; quantity: number; day: string; fees: number; realised: number | null; proceeds: number | null };
+type Holding = (StockIn | FundIn) & { id: string; trades: Trade[] } | DepositIn & { id: string; trades?: never };
 type Price = { price: number; as_of: string; source: "nse" | "bse" | "amfi" | "manual" };
 type HoldingValue = {
   holding: Holding;
@@ -24,7 +25,8 @@ type HoldingValue = {
   gain_pct: number | null;
   maturity_value: number | null;
 };
-type Portfolio = {
+export type Portfolio = {
+  closed: Position[]; realised: number;
   holdings: HoldingValue[];
   invested: number;
   value: number;
@@ -35,10 +37,10 @@ type Portfolio = {
 };
 type Instrument = { code: string; name: string; price: number; as_of: string };
 
-const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+export const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
 const exact = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
 const longDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+export const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 const signed = (n: number) => `${n >= 0 ? "+" : "−"}${inr.format(Math.abs(n))}`;
 const pct = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(2)}%`;
 // Investments keep paise: share prices and small gains move in fractions of a rupee.
@@ -46,7 +48,7 @@ const signedExact = (n: number) => `${n >= 0 ? "+" : "−"}${exact.format(Math.a
 const KIND_NAMES = { stock: "Stocks & ETFs", fund: "Mutual funds", fd: "Fixed deposits" };
 const SOURCE_NAMES = { nse: "NSE close", bse: "BSE close", amfi: "NAV", manual: "your price" };
 
-async function send(url: string, method: string, body?: unknown): Promise<string | null> {
+export async function send(url: string, method: string, body?: unknown): Promise<string | null> {
   const response = await fetch(url, {
     method,
     credentials: "same-origin",
@@ -96,15 +98,15 @@ export function Income({ spent }: { spent: number | null }) {
       {income.total > 0 && saved !== null && (
         <div className="stats">
           <div>
-            <span className="label">Income</span>
+            <span className="label">Planned</span>
             <span className="value">{inr.format(income.total)}</span>
           </div>
           <div>
-            <span className="label">Left this month</span>
+            <span className="label">Plan remaining</span>
             <span className={`value${saved < 0 ? " down" : ""}`}>{inr.format(saved)}</span>
           </div>
           <div>
-            <span className="label">Savings rate</span>
+            <span className="label">Plan left</span>
             <span className={`value${saved < 0 ? " down" : ""}`}>{Math.round((saved / income.total) * 100)}%</span>
           </div>
         </div>
@@ -152,15 +154,53 @@ export type CardAlerts = {
 };
 type CardKey = "idfc" | "icici";
 type Emi = { name: string; amount: number; months: number; booked_on: string };
-type CardSettings = { key: CardKey; name: string; limit: number; statement_day: number; due_day: number | null; emis: Emi[] };
+type CardSettings = { statements: Statement[]; key: CardKey; name: string; limit: number; statement_day: number; due_day: number | null; emis: Emi[] };
 type EmiStatus = { name: string; months: number; billed: number; installment: number };
-type CardView = { statement_on: string; due_on: string | null; collection: number; card: CardSettings; emis: EmiStatus[]; emis_monthly: number; emis_unbilled: number };
+export type Statement = { statement_on: string; due_on: string; amount: number; paid: number };
+export type CardView = { latest_statement: string; latest_due: string | null; statement_on: string; due_on: string | null; collection: number; card: CardSettings; emis: EmiStatus[]; emis_monthly: number; emis_unbilled: number };
 type EmiDraft = { name: string; amount: string; months: string; booked_on: string };
 
 const CARD_KEYS: { key: CardKey; label: string }[] = [
   { key: "idfc", label: "IDFC FIRST card" },
   { key: "icici", label: "ICICI card" },
 ];
+
+export function statements(view: CardView) {
+  const list = [...view.card.statements];
+  if (view.latest_due && !list.some(s => s.statement_on === view.latest_statement)) {
+    return [{ statement_on: view.latest_statement, due_on: view.latest_due, amount: null, paid: 0 }, ...list];
+  }
+  return list.sort((a,b) => b.statement_on.localeCompare(a.statement_on));
+}
+
+function BillEditor({ bill, view, reload }: {
+  bill: Omit<Statement,"amount"> & { amount: number | null }; view: CardView; reload: () => Promise<void>;
+}) {
+  const [error, setError] = useState("");
+  const left = bill.amount == null ? null : bill.amount - bill.paid;
+  const overdue = bill.due_on < localToday() && left !== 0;
+  return <details><summary>
+    <span className={overdue ? "down" : ""}>{left === 0 ? "Paid" : overdue ? left == null ? "Check payment" : "Overdue" : "Due"} · {shortDate(bill.due_on)} · {left == null ? "Enter bill" : exact.format(left) + " left"}</span>
+  </summary>
+  <form className="stack money-form" onSubmit={async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const data = new FormData(form);
+    const failed = await send(`/v1/finance/cards/${view.card.key}/statement`, "PUT", {
+      ...bill, amount: Number(data.get("amount")), paid: Number(data.get("paid")),
+    });
+    setError(failed ?? "");
+    if (!failed) { form.closest("details")!.open = false; await reload(); }
+  }}>
+    <span>Statement · {longDate(bill.statement_on)}</span>
+    <div className="row even">
+      <label>Total due ₹<input type="number" name="amount" step="0.01" min="0" defaultValue={bill.amount ?? ""} required /></label>
+      <label>Total paid ₹<input type="number" name="paid" step="0.01" min="0" defaultValue={bill.paid} required /></label>
+    </div>
+    <button>Save payment status</button>
+    {error && <p className="error">{error}</p>}
+  </form></details>;
+}
 
 export function CreditCards({ alerts }: { alerts: CardAlerts[] }) {
   const [views, setViews] = useState<CardView[] | null | "error">(null);
@@ -178,17 +218,17 @@ export function CreditCards({ alerts }: { alerts: CardAlerts[] }) {
   if (views === "error") return <p className="muted small">Card settings are unavailable right now.</p>;
   return (
     <>
-      {views.length > 0 && <div className="stack">
-        <h3>Payment calendar</h3>
-        {[...views].sort((a,b) => (a.due_on || "z").localeCompare(b.due_on || "z")).map((v) => {
-          const payment = alerts.find((a) => a.key === v.card.key)?.last_payment_on;
-          return <div className="workout" key={v.card.key}>
-            <div className="section-head"><strong>{v.card.name}</strong><span>{v.due_on ? "Due " + shortDate(v.due_on) : "No due date"}</span></div>
-            <p className="small muted">Statement {shortDate(v.statement_on)}{v.collection > 0 ? " · EMI collection ₹" + v.collection.toLocaleString("en-IN") : ""}</p>
-            {payment && <p className="small muted">Last payment alert {shortDate(payment)}</p>}
-          </div>;
-        })}
-      </div>}
+      <h2>Payment calendar</h2>
+      {!views.length && <p className="muted small">Set up your cards below.</p>}
+      {views.map(view => <div key={view.card.key} className="stack item">
+        <strong>{view.card.name}</strong>
+        {!view.latest_due && <p className="small muted">Add the payment due day in card settings.</p>}
+        {view.due_on && view.latest_due !== view.due_on && <p className="small muted">Next due date · {shortDate(view.due_on)}</p>}
+        {statements(view).map(bill => <BillEditor key={bill.statement_on} bill={bill} view={view} reload={load} />)}
+        {view.collection > 0 && <p>EMIs to collect · {inr.format(view.collection)}</p>}
+        {alerts.find(a => a.key === view.card.key)?.last_payment_on && <p className="small muted">Last payment alert · {shortDate(alerts.find(a => a.key === view.card.key)!.last_payment_on!)}. Confirm the total paid above.</p>}
+      </div>)}
+      <h2>Limits &amp; settings</h2>
       {CARD_KEYS.map(({ key, label }) => (
         <CreditCard
           key={key}
@@ -208,7 +248,7 @@ type CardProps = { cardKey: CardKey; label: string; view: CardView | null; alert
 function CreditCard({ cardKey, label, view, alerts, reload }: CardProps) {
   const card = view?.card ?? null;
   const [draft, setDraft] = useState({
-    name: card?.name ?? "",
+    name: card?.name ?? label,
     limit: card ? String(card.limit) : text(alerts?.total_limit),
     statement_day: card ? String(card.statement_day) : "",
     due_day: text(card?.due_day),
@@ -346,8 +386,9 @@ function CreditCard({ cardKey, label, view, alerts, reload }: CardProps) {
 
 type Data = { state: "loading" } | { state: "ready"; portfolio: Portfolio } | { state: "unavailable"; requestId?: string };
 
-export function InvestmentsCard() {
+export function InvestmentsCard({ importing = false }: { importing?: boolean }) {
   const [data, setData] = useState<Data>({ state: "loading" });
+  const [trading, setTrading] = useState<string | null>(null);
   const [editing, setEditing] = useState<Holding | "new" | null>(null);
   const [error, setError] = useState("");
 
@@ -384,9 +425,27 @@ export function InvestmentsCard() {
   }
 
   const { portfolio } = data;
+  const positions = [...portfolio.holdings.map(v => v.holding).filter((h): h is Position => h.kind !== "fd"), ...portfolio.closed];
+  const history = positions.flatMap(h => h.trades.map((t,i) => ({ ...t, name: h.name, id: h.id, revision: i + 1 === h.trades.length ? i + 1 : 0 }))).sort((a,b) => b.day.localeCompare(a.day));
+  async function undo(id: string, revision: number) {
+    if (!confirm("Undo the last update and restore the previous position?")) return;
+    setError((await send(`/v1/finance/holdings/${id}/trades/latest?revision=${revision}`, "DELETE")) ?? "");
+    await refresh();
+  }
   return (
     <section className="card">
       <h2>Investments</h2>
+      <PortfolioImport importing={importing} positions={positions} refresh={refresh} />
+      {history.length > 0 && <details><summary>History · {signedExact(portfolio.realised)} realised</summary>
+        <p className="small muted">Average cost, after entered charges. Bank proceeds are tracked separately in Personal CFO.</p>
+        {history.map((t,i) => <div className="item small" key={i}><strong>{t.name} · {shortDate(t.day)}</strong>
+          <p>{t.side === "snapshot" ? "Updated totals" : t.side} · {t.quantity} units · {exact.format(t.price)}{t.fees ? " · fees " + exact.format(t.fees) : ""}</p>
+          {t.realised != null && <p>{signedExact(t.realised)} realised · {exact.format(t.proceeds!)} proceeds</p>}
+          {!!t.revision && <button type="button" className="link" onClick={() => undo(t.id, t.revision)}>Undo latest update</button>}</div>)}
+      </details>}
+      {portfolio.closed.length > 0 && <details><summary>Closed positions ({portfolio.closed.length})</summary>
+        {portfolio.closed.map(h => trading === h.id ? <TradeEditor key={h.id} holding={h} refresh={refresh} done={() => setTrading(null)} /> :
+          <button key={h.id} className="link" onClick={() => setTrading(h.id)}>{h.name} · Buy again</button>)}</details>}
       {portfolio.holdings.length > 0 && (
         <>
           <div className="stats wide">
@@ -411,10 +470,12 @@ export function InvestmentsCard() {
         </>
       )}
       {portfolio.holdings.map((v) =>
-        editing !== "new" && editing?.id === v.holding.id ? (
+        trading === v.holding.id && v.holding.kind !== "fd" ? (
+          <TradeEditor key={v.holding.id} holding={v.holding} refresh={refresh} done={() => setTrading(null)} />
+        ) : editing !== "new" && editing?.id === v.holding.id ? (
           <HoldingForm key={v.holding.id} initial={v.holding} done={() => setEditing(null)} refresh={refresh} />
         ) : (
-          <HoldingRow key={v.holding.id} value={v} edit={() => setEditing(v.holding)} remove={() => remove(v.holding)} />
+          <HoldingRow trade={() => setTrading(v.holding.id)} key={v.holding.id} value={v} edit={() => setEditing(v.holding)} remove={() => remove(v.holding)} />
         ),
       )}
       {editing === "new" ? (
@@ -480,7 +541,7 @@ function Gains({ holdings }: { holdings: HoldingValue[] }) {
   );
 }
 
-function HoldingRow({ value: v, edit, remove }: { value: HoldingValue; edit: () => void; remove: () => void }) {
+function HoldingRow({ value: v, edit, remove, trade }: { trade: () => void; value: HoldingValue; edit: () => void; remove: () => void }) {
   const h = v.holding;
   let detail: string;
   if (h.kind === "fd") {
@@ -502,12 +563,11 @@ function HoldingRow({ value: v, edit, remove }: { value: HoldingValue; edit: () 
           {v.gain === null || v.gain_pct === null ? `Invested ${exact.format(v.invested)}` : `${signedExact(v.gain)} (${pct(v.gain_pct)}) on ${exact.format(v.invested)}`}
         </span>
         <span>
+          {h.kind !== "fd" && <button type="button" className="link" onClick={trade}>Buy / {h.kind === "fund" ? "Redeem" : "Sell"}</button>}{" "}
           <button type="button" className="link" onClick={edit}>
             Edit
           </button>{" "}
-          <button type="button" className="link" onClick={remove}>
-            Remove
-          </button>
+          {!h.trades?.length && <button type="button" className="link" onClick={remove}>Remove</button>}
         </span>
       </div>
     </div>
@@ -523,8 +583,157 @@ const KINDS: { kind: Holding["kind"]; label: string }[] = [
 const text = (n: number | null | undefined) => (n === null || n === undefined ? "" : String(n));
 const num = (s: string) => (s.trim() === "" ? null : Number(s));
 
-function HoldingForm({ initial, done, refresh }: { initial?: Holding; done: () => void; refresh: () => Promise<void> }) {
-  const [kind, setKind] = useState<Holding["kind"]>(initial?.kind ?? "stock");
+type Position = Exclude<Holding, DepositIn>;
+type Preview = { name: string; quantity?: number; cost?: number; side?: "buy" | "sell"; day?: string };
+
+function position(h: Position) {
+  return h.kind === "stock" ? { qty: h.quantity, cost: h.avg_price, code: h.symbol } : { qty: h.units, cost: h.invested, code: h.scheme_code };
+}
+
+function TradeEditor({ holding, row, done, refresh }: {
+  holding: Position; row?: Preview; done: () => void; refresh: () => Promise<void>;
+}) {
+  const current = position(holding);
+  const [side, setSide] = useState<string>(row?.side || (row ? "snapshot" : current.qty ? "sell" : "buy"));
+  const [qty, setQty] = useState(text(row?.quantity));
+  const [price, setPrice] = useState(text(row?.cost));
+  const [day, setDay] = useState(row?.day || localToday);
+  const [fees, setFees] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const snapshot = side === "snapshot";
+  const old = current.qty ?? 0;
+  const next = snapshot ? Number(qty) : old + Number(qty) * (side === "sell" ? -1 : 1);
+  const duplicate = holding.trades.some(t => t.side === side && t.day === day && t.price === Number(price) && t.quantity === Number(qty));
+  const unchanged = snapshot && next === current.qty && Number(price) === current.cost;
+  function changeSide(value: string) {
+    setSide(value);
+    setQty(row && !row.side && row.quantity != null ? text(value === "snapshot" ? row.quantity : Math.abs(row.quantity - old)) : "");
+    setPrice(value === "snapshot" ? text(row?.cost ?? current.cost) : "");
+    setFees("");
+  }
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (duplicate && !confirm("An identical trade is in the history. Record another?")) return;
+    if (snapshot && next < old && !confirm("Update the position without calculating profit from the missing sale?")) return;
+    setBusy(true);
+    const failed = await send(`/v1/finance/holdings/${holding.id}/trades`, "POST", {
+      side, quantity: Number(qty), price: Number(price), day, fees: Number(fees), revision: holding.trades.length,
+    });
+    if (failed) { setError(failed); setBusy(false); return; }
+    await refresh();
+    done();
+  }
+  return <form className="stack money-form" onSubmit={save}>
+    <strong>{holding.name}</strong>
+    <span className="small muted">{current.code} · {current.qty ?? "Unknown"} units · {exact.format(current.cost)} {holding.kind === "stock" ? "average" : "invested"}</span>
+    <div className="chips">
+      {["buy", "sell", "snapshot"].map(s => <button key={s} type="button" className={`chip${s === side ? " on" : ""}`} onClick={() => changeSide(s)}>
+        {s === "buy" ? "Buy" : s === "sell" ? holding.kind === "stock" ? "Sell" : "Redeem" : "Set totals"}
+      </button>)}
+    </div>
+    <div className="row even">
+      <label>{snapshot ? "Total units" : "Units traded"}<input type="number" min="0.00000001" step="any" value={qty} required onChange={e => setQty(e.target.value)} /></label>
+      <label>{snapshot ? holding.kind === "stock" ? "Avg cost ₹" : "Invested ₹" : "Unit price ₹"}<input type="number" min="0.00000001" step="any" value={price} required onChange={e => setPrice(e.target.value)} /></label>
+      <label>Date<input type="date" value={day} max={localToday()} required onChange={e => setDay(e.target.value)} /></label>
+      {!snapshot && <label>Charges ₹<input type="number" min="0" step="0.01" value={fees} placeholder="0" onChange={e => setFees(e.target.value)} /></label>}
+    </div>
+    {qty && <p className="small">Units after saving · {Number(next.toFixed(8))}</p>}
+    {snapshot && <p className="small muted">Set totals replaces the position. For realised returns, choose Sell or Redeem and enter the execution price.</p>}
+    {duplicate && <p className="error">A matching trade already exists.</p>}
+    {error && <p className="error">{error}</p>}
+    <div className="actions"><button disabled={busy || unchanged || next < 0}>{unchanged ? "Up to date" : "Confirm update"}</button>
+      <button type="button" className="text" disabled={busy} onClick={done}>{row ? "Skip" : "Cancel"}</button></div>
+  </form>;
+}
+
+function matchesRow(h: Position, row: Preview) {
+  return [position(h).code, h.name].some(s => s.toLowerCase() === row.name.toLowerCase());
+}
+
+function ImportRow({ row, kind, positions, done, refresh }: {
+  row: Preview; kind: "stock" | "fund"; positions: Position[]; done: () => void; refresh: () => Promise<void>;
+}) {
+  const matches = positions.filter(h => matchesRow(h, row));
+  const [id, setId] = useState(matches.length === 1 ? matches[0].id : "");
+  const holding = positions.find(h => h.id === id);
+  return <div className="stack item">
+    <p><strong>{row.name}</strong> · {row.side || "Total"} {row.quantity ?? "?"} · {row.cost ? exact.format(row.cost) : "Cost missing"}</p>
+    <select aria-label="Match holding" value={id} onChange={e => setId(e.target.value)}>
+      <option value="">Match a holding…</option>
+      {positions.map(h => <option key={h.id} value={h.id}>{h.name} · {position(h).code}</option>)}
+      {row.side !== "sell" && <option value="new">Add new {kind}</option>}
+    </select>
+    {holding ? <TradeEditor key={holding.id} holding={holding} row={row} done={done} refresh={refresh} />
+      : id === "new" ? <HoldingForm draft={{ ...row, kind }} refresh={refresh} done={done} />
+      : <button type="button" className="link" onClick={done}>Skip row</button>}
+  </div>;
+}
+
+function PortfolioImport({ importing, positions, refresh }: { importing: boolean; positions: Position[]; refresh: () => Promise<void> }) {
+  const [kind, setKind] = useState<"stock" | "fund" | "trades">("stock");
+  const [rows, setRows] = useState<Preview[]>([]);
+  const [result, setResult] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function preview(file: File) {
+    setBusy(true);
+    setError("");
+    setRows([]);
+    setResult("");
+    try {
+      if (file.size > 8_000_000) throw new Error("Choose a file under 8 MB.");
+      const data = kind === "trades" ? await file.text() : await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = () => reject(new Error("Could not read this screenshot."));
+        reader.readAsDataURL(file);
+      });
+      const response = await fetch("/v1/finance/portfolio/preview", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, data }),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message);
+      const pending = (body as Preview[]).filter(row => {
+        if (row.side) return true;
+        const matches = positions.filter(h => h.kind === kind && matchesRow(h, row));
+        return matches.length !== 1 || position(matches[0]).qty !== row.quantity || position(matches[0]).cost !== row.cost;
+      });
+      setResult(`${body.length} rows read · ${body.length - pending.length} unchanged`);
+      setRows(pending);
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not read file."); }
+    finally { setBusy(false); }
+  }
+  const asset = kind === "fund" ? "fund" : "stock";
+  return <details className="money-import" open={importing}>
+    <summary>Import screenshot or ICICI Direct CSV</summary>
+    <div className="stack">
+      <div className="chips">{(["stock", "fund", "trades"] as const).map(k =>
+        <button type="button" disabled={busy} className={`chip${k === kind ? " on" : ""}`} key={k} onClick={() => { setRows([]); setResult(""); setError(""); setKind(k); }}>
+          {k === "stock" ? "Stocks" : k === "fund" ? "Mutual funds" : "Trades CSV"}
+        </button>)}</div>
+      <p className="small muted">{kind === "trades" ? "Select an equity Trade Book CSV. Verify the NSE symbol, fills and charges." :
+        "Include names, units and cost labels. Crop out account details. SelfMax reads the image privately and discards it. Missing holdings stay unchanged."}</p>
+      <input type="file" aria-label="Portfolio file" accept={kind === "trades" ? ".csv" : "image/png,image/jpeg,image/webp"} disabled={busy} onChange={e => {
+        const file = e.target.files?.[0];
+        if (file && (!rows.length || confirm("Discard the remaining preview rows?"))) preview(file);
+        e.target.value = "";
+      }} />
+      {busy && <p role="status">Reading your file…</p>}
+      {result && <p className="small" role="status">{result}{!rows.length && " · Review complete"}</p>}
+      {error && <p className="error">{error}</p>}
+      {rows.length > 0 && <>
+        <p className="small" role="status">{rows.length} to review · Check each figure against your broker before saving.</p>
+        <ImportRow key={rows.length} row={rows[0]} kind={asset} positions={positions.filter(h => h.kind === asset)} done={() => setRows(rows.slice(1))} refresh={refresh} />
+        {rows.slice(1).map((r,i) => <span key={i} className="small muted">{r.name} · {r.quantity ?? "?"} units</span>)}
+        <button type="button" className="link" onClick={() => { setRows([]); setResult(""); }}>Discard remaining rows</button>
+      </>}
+    </div>
+  </details>;
+}
+
+function HoldingForm({ initial, done, refresh, draft }: { draft?: Preview & { kind: "stock" | "fund" }; initial?: Holding; done: () => void; refresh: () => Promise<void> }) {
+  const [kind, setKind] = useState<Holding["kind"]>(initial?.kind ?? draft?.kind ?? "stock");
   const [picked, setPicked] = useState<{ code: string; name: string } | null>(
     initial?.kind === "stock" ? { code: initial.symbol, name: initial.name } : initial?.kind === "fund" ? { code: initial.scheme_code, name: initial.name } : null,
   );
@@ -532,10 +741,10 @@ function HoldingForm({ initial, done, refresh }: { initial?: Holding; done: () =
     const i = initial as Partial<Omit<StockIn, "kind"> & Omit<FundIn, "kind"> & Omit<DepositIn, "kind">> | undefined;
     return {
       name: initial?.kind === "fd" ? initial.name : "",
-      quantity: text(i?.quantity),
-      avg_price: text(i?.avg_price),
-      invested: text(i?.invested),
-      units: text(i?.units),
+      quantity: text(i?.quantity ?? draft?.quantity),
+      avg_price: text(i?.avg_price ?? draft?.cost),
+      invested: text(i?.invested ?? draft?.cost),
+      units: text(i?.units ?? draft?.quantity),
       manual_price: text(i?.manual_price),
       manual_price_on: i?.manual_price_on ?? "",
       principal: text(i?.principal),
@@ -581,7 +790,7 @@ function HoldingForm({ initial, done, refresh }: { initial?: Holding; done: () =
   const decimal = { inputMode: "decimal" as const, pattern: "[0-9]*[.]?[0-9]*" };
   return (
     <form className="stack item" onSubmit={save}>
-      {!initial && (
+      {!initial && !draft && (
         <div className="chips">
           {KINDS.map((k) => (
             <button
@@ -598,17 +807,18 @@ function HoldingForm({ initial, done, refresh }: { initial?: Holding; done: () =
           ))}
         </div>
       )}
-      {kind !== "fd" && <Picker kind={kind} picked={picked} pick={setPicked} />}
+      {kind !== "fd" && (initial ? <strong>{initial.name}</strong> : <Picker kind={kind} picked={picked} pick={setPicked} />)}
+      {!!initial?.trades?.length && <p className="small muted">Use Buy / Sell or Set totals to update the position.</p>}
       {kind === "stock" && (
         <div className="row even">
-          <input aria-label="Quantity" placeholder="Quantity" {...decimal} value={f.quantity} onChange={set("quantity")} required />
-          <input aria-label="Average price" placeholder="Avg buy price ₹" {...decimal} value={f.avg_price} onChange={set("avg_price")} required />
+          <input readOnly={!!initial?.trades?.length} aria-label="Quantity" placeholder="Quantity" {...decimal} value={f.quantity} onChange={set("quantity")} required />
+          <input readOnly={!!initial?.trades?.length} aria-label="Average price" placeholder="Avg buy price ₹" {...decimal} value={f.avg_price} onChange={set("avg_price")} required />
         </div>
       )}
       {kind === "fund" && (
         <div className="row even">
-          <input aria-label="Amount invested" placeholder="Invested ₹" {...decimal} value={f.invested} onChange={set("invested")} required />
-          <input aria-label="Units" placeholder="Units (once allotted)" {...decimal} value={f.units} onChange={set("units")} />
+          <input readOnly={!!initial?.trades?.length} aria-label="Amount invested" placeholder="Invested ₹" {...decimal} value={f.invested} onChange={set("invested")} required />
+          <input readOnly={!!initial?.trades?.length} aria-label="Units" placeholder="Units (once allotted)" {...decimal} value={f.units} onChange={set("units")} />
         </div>
       )}
       {kind !== "fd" && (
@@ -722,14 +932,17 @@ function Picker({ kind, picked, pick }: { kind: "stock" | "fund"; picked: { code
 // --- Money held for parents ---
 
 // Mirror ParentsView, EntryIn and OnHandIn in app/finance/parents.py.
-type ParentsKind = "received" | "household" | "gave_back" | "used" | "repaid";
-type ParentsEntry = { id: string; kind: ParentsKind; amount: number; happened_on: string; note: string };
-type ParentsView = { held: number; on_hand: number | null; on_hand_on: string | null; owed: number | null; entries: ParentsEntry[] };
+type ParentsKind = "draw" | "restore" | "direct" | "received" | "household" | "gave_back" | "used" | "repaid";
+type ParentsEntry = { person: string; id: string; kind: ParentsKind; amount: number; happened_on: string; note: string };
+export type ParentsView = { balances: Record<string,number>; held: number; on_hand: number | null; on_hand_on: string | null; owed: number | null; entries: ParentsEntry[] };
 
 const PARENTS_KINDS: { kind: ParentsKind; label: string; sign: 1 | -1; hint: string }[] = [
   { kind: "received", label: "They gave", sign: 1, hint: "e.g. Kept for them" },
   { kind: "household", label: "Household", sign: -1, hint: "What and where, e.g. Groceries at the market" },
-  { kind: "gave_back", label: "Gave back", sign: -1, hint: "e.g. Sent to mother" },
+  { kind: "gave_back", label: "Returned from family cash", sign: -1, hint: "From the money you are holding" },
+  { kind: "draw", label: "Used personally", sign: -1, hint: "Cash you need to put back" },
+  { kind: "restore", label: "Put back", sign: 1, hint: "Restored to the family cash balance" },
+  { kind: "direct", label: "Repaid directly", sign: -1, hint: "From your own money" },
 ];
 // Kinds from before "You have" replaced them: still listed, no longer counted.
 const OLD_KINDS: Record<string, string> = { used: "I used (old, not counted)", repaid: "I put back (old, not counted)" };
@@ -759,8 +972,10 @@ function Compare({ view }: { view: ParentsView & { on_hand: number; owed: number
   );
 }
 
-export function ParentsMoneyCard() {
+export function ParentsMoneyCard({ adding = false }: { adding?: boolean }) {
   const [view, setView] = useState<ParentsView | null | "error">(null);
+  const [person, setPerson] = useState("Father");
+  const [saving, setSaving] = useState(false);
   const [kind, setKind] = useState<ParentsKind>("received");
   const [amount, setAmount] = useState("");
   const [on, setOn] = useState(localToday);
@@ -782,7 +997,7 @@ export function ParentsMoneyCard() {
   if (view === "error") {
     return (
       <section className="card">
-        <h2>Parents&apos; money</h2>
+        <h2>Family money</h2>
         <p className="muted">Parents&apos; money is unavailable right now.</p>
       </section>
     );
@@ -790,13 +1005,15 @@ export function ParentsMoneyCard() {
 
   async function add(event: React.FormEvent) {
     event.preventDefault();
-    const failed = await send("/v1/finance/parents/entries", "POST", { kind, amount: Number(amount), happened_on: on, note: note.trim() });
+    setSaving(true);
+    const failed = await send("/v1/finance/parents/entries", "POST", { person: kind === "draw" || kind === "restore" ? "Parents" : person, kind, amount: Number(amount), happened_on: on, note: note.trim() });
     setError(failed ?? "");
     if (!failed) {
       setAmount("");
       setNote("");
     }
     await load();
+    setSaving(false);
   }
 
   async function updateHave(event: React.FormEvent) {
@@ -817,8 +1034,8 @@ export function ParentsMoneyCard() {
   const shown = show === "all" ? view.entries : view.entries.filter((e) => e.kind === show);
   const known = view.on_hand !== null && view.owed !== null;
   return (
-    <section className="card">
-      <h2>Parents&apos; money</h2>
+    <section className="card family-book">
+      <h2>Family money</h2>
       {view.entries.length > 0 && (
         <div className="stats">
           <div>
@@ -835,17 +1052,20 @@ export function ParentsMoneyCard() {
           </div>
         </div>
       )}
-      {known && view.entries.length > 0 && <Compare view={view as ParentsView & { on_hand: number; owed: number }} />}
+      {Object.entries(view.balances).filter(([,v]) => v > 0).map(([name,v]) =>
+        <div key={name} className="section-head small"><span>{name === "Parents" ? "Shared / earlier entries" : name}</span><strong>{inr.format(v)}</strong></div>)}
+      {known && view.entries.length > 0 && <details><summary>Balance breakdown</summary><Compare view={view as ParentsView & { on_hand: number; owed: number }} /></details>}
       {known && (view.owed as number) > 0 && (
-        <p className="small">Put {inr.format(view.owed as number)} back from your next income, before spending or investing more, then update what you have.</p>
+        <p className="small">Put {inr.format(view.owed as number)} back from your next income, before spending or investing more, then record the repayment.</p>
       )}
       {known && view.on_hand! > view.held && (
         <p className="muted small">You have {inr.format(view.on_hand! - view.held)} more than is theirs: that part is yours.</p>
       )}
       {view.entries.length > 0 && (
+        <details open={!known}><summary>Reconcile family cash</summary>
         <form className="stack" onSubmit={updateHave}>
           <span className="label">
-            {view.on_hand === null ? "How much of their money do you have right now?" : `You have · updated ${shortDate(view.on_hand_on as string)}`}
+            {view.on_hand === null ? "How much of their money do you have right now?" : `Cash count · ${shortDate(view.on_hand_on as string)}`}
           </span>
           <div className="row">
             <input
@@ -860,12 +1080,15 @@ export function ParentsMoneyCard() {
               Update
             </button>
           </div>
-        </form>
+        </form></details>
       )}
-      <details open={view.entries.length === 0}>
+      <details open={adding || view.entries.length === 0}>
         <summary>Add an entry</summary>
         <form className="stack" onSubmit={add}>
           <div className="chips">
+            {kind !== "draw" && kind !== "restore" && <select aria-label="Whose money" value={person} onChange={e => setPerson(e.target.value)}>
+              <option>Father</option><option>Mother</option><option value="Parents">Shared / earlier entries</option>
+            </select>}
             {PARENTS_KINDS.map((k) => (
               <button key={k.kind} type="button" className={`chip${kind === k.kind ? " on" : ""}`} onClick={() => setKind(k.kind)}>
                 {k.label}
@@ -884,12 +1107,11 @@ export function ParentsMoneyCard() {
             <input aria-label="Date" type="date" value={on} max={localToday()} onChange={(e) => setOn(e.target.value)} required />
           </div>
           <input aria-label="Note" placeholder={chosen.hint} maxLength={80} value={note} onChange={(e) => setNote(e.target.value)} />
-          <button type="submit" disabled={!amount || Number(amount) <= 0}>
+          <button type="submit" disabled={saving || !amount || Number(amount) <= 0}>
             Add
           </button>
           <p className="muted small">
-            Theirs is what they gave, less household costs and what you gave back. Update You have whenever it changes; whatever is
-            short of theirs is what to put back.
+            Cash is shared. Choose Shared for money logged before the update. If you paid from your own account and expect it back, choose Paid for Family in Personal CFO.
           </p>
         </form>
       </details>
@@ -917,7 +1139,7 @@ export function ParentsMoneyCard() {
               return (
                 <li key={e.id}>
                   <span>
-                    {shortDate(e.happened_on)} · {label}
+                    {shortDate(e.happened_on)} · {e.person} · {label}
                     {e.note && <span className="muted"> · {e.note}</span>}
                   </span>
                   <span style={{ whiteSpace: "nowrap" }}>

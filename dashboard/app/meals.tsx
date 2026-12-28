@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Energy } from "./recovery";
 import { BarChart } from "./charts";
 
 // Mirror MealItem, MealDraft, Meal and DayTotals in app/body/meals.py.
@@ -9,7 +10,7 @@ type MealItem = { name: string; portion: string; calories_kcal: number; protein_
 type MealDraft = { description: string; items: MealItem[]; model: string; questions: string[] };
 type Meal = { id: string; model: string | null; eaten_on: string; description: string; items: MealItem[]; provenance: string };
 type DayTotals = { eaten_on: string; meals: number; calories_kcal: number; protein_g: number; carbs_g: number; fat_g: number };
-type Targets = { calories_kcal: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null };
+type Targets = { goal?: string | null; calories_kcal: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null };
 
 const NUMBERS = [
   ["calories_kcal", "kcal"],
@@ -231,6 +232,7 @@ export function MealsCard() {
       )}
       {data.state === "ready" && (
         <>
+          <Energy update={data} />
           {todayTotals ? (
             <div className="stats wide">
               <div>
@@ -560,6 +562,7 @@ function MealForm({ onSaved, source, cancel }: { onSaved: () => void; cancel: ()
 }
 
 function TargetsForm({ targets, onSaved }: { targets: Targets; onSaved: () => void }) {
+  const [goal,setGoal] = useState(targets.goal ?? "");
   const [calories, setCalories] = useState(targets.calories_kcal?.toString() ?? "");
   const [protein, setProtein] = useState(targets.protein_g?.toString() ?? "");
   const [carbs, setCarbs] = useState(targets.carbs_g?.toString() ?? "");
@@ -573,6 +576,7 @@ function TargetsForm({ targets, onSaved }: { targets: Targets; onSaved: () => vo
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        goal: goal || null,
         calories_kcal: calories ? Number(calories) : null,
         protein_g: protein ? Number(protein) : null,
         carbs_g: carbs ? Number(carbs) : null,
@@ -589,8 +593,14 @@ function TargetsForm({ targets, onSaved }: { targets: Targets; onSaved: () => vo
 
   return (
     <details>
-      <summary>Daily targets</summary>
+      <summary>Goal and daily targets</summary>
       <form className="stack" onSubmit={save}>
+        <label><span className="label">Training goal</span>
+          <select value={goal} onChange={e => setGoal(e.target.value)}>
+            <option value="">Not set</option>
+            {["Fat loss","Muscle gain","Recomposition","Maintenance","Performance"].map(g => <option key={g}>{g}</option>)}
+          </select>
+        </label>
         <div className="row even">
           <label>
             <span className="label">Calories (kcal)</span>

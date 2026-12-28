@@ -1,7 +1,6 @@
 """Investment holdings (stocks and ETFs, mutual funds, fixed deposits) and their value.
 
-Holdings are a snapshot the user keeps up to date by hand: what they hold now,
-not a ledger of trades. Prices come from the last known official end-of-day
+Each holding keeps its current position and changes since initial entry. Prices come from the last known official end-of-day
 price, or a price the user entered, whichever is newer. Fixed deposit values
 are estimates from the rate, assuming quarterly compounding.
 """
@@ -71,12 +70,64 @@ class DepositIn(StrictModel):
 HoldingIn = Annotated[StockIn | FundIn | DepositIn, Field(discriminator="kind")]
 
 
+class TradeIn(StrictModel):
+    side: Literal["buy", "sell", "snapshot"]
+    day: date
+    quantity: float = Field(gt=0, le=100_000_000, allow_inf_nan=False)
+    price: float = Field(gt=0, le=100_000_000, allow_inf_nan=False)  # snapshots use average price or total fund cost
+    fees: float = Field(default=0, ge=0, le=10_000_000, allow_inf_nan=False)
+    revision: int = Field(ge=0)
+
+
+class Trade(TradeIn):
+    previous_quantity: float | None
+    previous_cost: float
+    realised: float | None = None
+    proceeds: float | None = None
+
+
 class Stock(Record, StockIn):
-    pass
+    quantity: float = Field(ge=0, le=10_000_000)
+    trades: list[Trade] = []
 
 
 class Fund(Record, FundIn):
-    pass
+    invested: float = Field(ge=0, le=100_000_000)
+    units: float | None = Field(default=None, ge=0, le=100_000_000)
+    trades: list[Trade] = []
+
+
+def trade(holding: Stock | Fund, change: TradeIn, today: date) -> Stock | Fund:
+    stock = isinstance(holding, Stock)
+    qty = holding.quantity if stock else holding.units
+    cost = holding.avg_price if stock else holding.invested
+    if change.revision != len(holding.trades):
+        raise ValueError("The holding changed. Refresh before saving.")
+    if change.day > today or (holding.trades and change.day < holding.trades[-1].day):
+        raise ValueError("Enter trades in date order, up to today.")
+    item = Trade(**change.model_dump(), previous_quantity=qty, previous_cost=cost)
+    if change.side == "snapshot":
+        if (change.quantity, change.price) == (qty, cost):
+            raise ValueError("This position is already up to date.")
+        quantity, basis = change.quantity, change.price
+    else:
+        if qty is None:
+            raise ValueError("Enter the existing units first.")
+        average = cost if stock else cost / qty if qty else 0
+        gross = change.price * change.quantity
+        if change.side == "sell":
+            if change.quantity > qty or change.fees > gross:
+                raise ValueError("Check the units sold and charges.")
+            quantity = round(qty - change.quantity, 8)
+            basis = average if stock else round(average * quantity, 2)
+            item.proceeds = round(gross - change.fees, 2)
+            item.realised = round(item.proceeds - average * change.quantity, 2)
+        else:
+            quantity = round(qty + change.quantity, 8)
+            total = average * qty + gross + change.fees
+            basis = round(total / quantity, 8) if stock else round(total, 2)
+    values = dict(quantity=quantity, avg_price=basis) if stock else dict(units=quantity, invested=basis)
+    return type(holding).model_validate({**holding.model_dump(), **values, "trades": [*holding.trades, item]})
 
 
 class Deposit(Record, DepositIn):
@@ -87,12 +138,12 @@ Holding = Annotated[Stock | Fund | Deposit, Field(discriminator="kind")]
 HOLDING = TypeAdapter(Holding)
 
 
-def market_key(holding: Stock | Fund | Deposit) -> str | None:
+def market_key(holding: HoldingIn) -> str | None:
     """The key of the holding's official price, if it has one. Stocks are keyed by NSE symbol, whichever
     exchange's price is used: BSE uses the same symbol for most stocks, and one it does not is left unpriced."""
-    if isinstance(holding, Stock):
+    if isinstance(holding, StockIn):
         return f"nse:{holding.symbol}"
-    if isinstance(holding, Fund):
+    if isinstance(holding, FundIn):
         return f"amfi:{holding.scheme_code}"
     return None
 
@@ -129,6 +180,8 @@ class Allocation(StrictModel):
 
 class Portfolio(StrictModel):
     holdings: list[HoldingValue]
+    closed: list[Stock | Fund] = []
+    realised: float = 0
     invested: float
     value: float  # holdings without a value count at what was invested
     gain: float
@@ -189,7 +242,10 @@ def value_holding(holding: Stock | Fund | Deposit, prices: dict[str, Price], tod
 
 def portfolio(holdings: list[Stock | Fund | Deposit], prices: dict[str, Price], today: date) -> Portfolio:
     order = {Kind.STOCK: 0, Kind.FUND: 1, Kind.DEPOSIT: 2}
-    values = sorted((value_holding(h, prices, today) for h in holdings), key=lambda v: (order[v.holding.kind], v.holding.name.lower()))
+    closed = [h for h in holdings if (isinstance(h, Stock) and h.quantity == 0) or (isinstance(h, Fund) and h.units == 0)]
+    realised = sum(t.realised or 0 for h in holdings if isinstance(h, Stock | Fund) for t in h.trades)
+    active = (value_holding(h, prices, today) for h in holdings if h not in closed)
+    values = sorted(active, key=lambda v: (order[v.holding.kind], v.holding.name.lower()))
     invested = round(sum(v.invested for v in values), 2)
     total = round(sum(v.value if v.value is not None else v.invested for v in values), 2)
     by_kind: dict[Kind, float] = {}
@@ -198,6 +254,8 @@ def portfolio(holdings: list[Stock | Fund | Deposit], prices: dict[str, Price], 
     gain, gain_pct = _gain(total, invested) if invested else (0.0, None)
     return Portfolio(
         holdings=values,
+        closed=closed,
+        realised=round(realised, 2),
         invested=invested,
         value=total,
         gain=gain or 0.0,
