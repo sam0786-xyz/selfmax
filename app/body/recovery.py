@@ -1,11 +1,10 @@
 """One reviewed wearable reading per local date. Cumulative counters replace earlier readings."""
 
-import re
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from statistics import mean
 from typing import Annotated
 
-from pydantic import Field, ValidationError
+from pydantic import Field
 
 from app.body.meals import DayTotals, Targets
 from app.platform.schemas import Record, StrictModel
@@ -57,62 +56,6 @@ class Reading(Record, ReadingIn):
 
 class Screenshot(StrictModel):
     data: str = Field(min_length=1, max_length=12_000_000)
-
-
-LABELS = {
-    "sleep_score": r"sleep score|sleep quality",
-    "recovery": r"recovery(?: score)?",
-    "effort": r"(?:daily )?effort(?: score)?",
-    "sleep_minutes": r"(?<!deep )(?<!rem )(?<!light )(?<!core )(?:total )?sleep(?: time| duration)?|time asleep",
-    "deep_minutes": r"deep(?: sleep)?",
-    "rem_minutes": r"rem(?: sleep)?",
-    "steps": r"(?:total )?steps",
-    "distance_km": r"distance",
-    "active_kcal": r"active (?:calories|energy|kcal)",
-    "resting_kcal": r"(?:resting|basal) (?:calories|energy|kcal)|bmr(?: calories)?",
-    "total_kcal": r"total (?:calories|energy|kcal)(?: burned)?|tdee",
-    "hrv": r"hrv|heart rate variability",
-    "resting_hr": r"resting (?:heart rate|hr)|rhr",
-    "stress": r"stress(?: score)?",
-    "spo2": r"spo2|blood oxygen",
-    "respiration": r"respiratory rate|respiration",
-    "training_load": r"training load",
-    "vo2_max": r"vo2 max",
-}
-
-
-def preview(text: str, today: date) -> dict:
-    text = text.lower().replace("₂", "2")
-    found = set()
-    for raw in re.findall(r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4}|\d{1,2} [a-z]{3,9},? \d{4}|yesterday|today)\b", text):
-        if raw in {"today", "yesterday"}:
-            found.add(today - timedelta(days=int(raw == "yesterday")))
-        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d %b %Y", "%d %B %Y"):
-            try:
-                found.add(datetime.strptime(raw.replace(",", ""), fmt).date())
-                break
-            except ValueError:
-                continue
-    values, unclear = {}, []
-    for key, label in LABELS.items():
-        duration = key.endswith("_minutes")
-        pattern = r"(\d{1,2})\s*(?:h(?:rs?)?|:)\s*(\d{1,2})\s*m?(?:in)?" if duration else r"(\d[\d,]*(?:\.\d+)?)"
-        candidates = set()
-        for match in re.finditer(rf"\b(?:{label})\b[\s:·-]*{pattern}", text):
-            if duration and int(match[2]) >= 60:
-                continue
-            if key == "distance_km" and not re.match(r"\s*km\b", text[match.end() :]):
-                continue
-            n = int(match[1]) * 60 + int(match[2]) if duration else float(match[1].replace(",", ""))
-            candidates.add(n)
-        if len(candidates) == 1:
-            try:
-                values[key] = getattr(Metrics(**{key: candidates.pop()}), key)
-            except ValidationError:
-                unclear.append(key)
-        elif candidates:
-            unclear.append(key)
-    return {"day": next(iter(found)) if len(found) == 1 else None, "metrics": values, "unclear": unclear}
 
 
 def daily(day: date, reading: Reading | None, meals: DayTotals | None) -> dict:

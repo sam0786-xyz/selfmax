@@ -2,11 +2,12 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.body import recovery, routes, store
+from app.body import routes, store
 from app.body.meals import Targets
 from app.platform import ocr
 from tests.conftest import AUTH, MemoryStore
 from tests.test_meals import save
+from tests.test_screenshot import lines
 
 TODAY = date(2026, 12, 29)
 URL = "/v1/body/recovery"
@@ -48,7 +49,7 @@ Total Calories Burned 2,407
 Heart rate variability 54 ms
 SpO₂ 97%
 Distance 5.6 km"""
-    monkeypatch.setattr(ocr, "read_image", lambda encoded: text)
+    monkeypatch.setattr(ocr, "read_words", lambda encoded: lines(*text.splitlines()))
     result = api.post(URL + "/preview", headers=AUTH, json={"data": "test"}).json()
     assert result["day"] == "2026-12-28"
     assert result["metrics"] == dict(
@@ -65,11 +66,6 @@ Distance 5.6 km"""
         distance_km=5.6,
     )
     assert read(api)["days"][1]["revision"] == 0
-
-
-def test_uncertain_fields_are_not_invented():
-    result = recovery.preview("Today Yesterday Recovery 23 Recovery 76 Effort 111 Calories 300 Distance 500 m", TODAY)
-    assert result == {"day": None, "metrics": {}, "unclear": ["recovery", "effort"]}
 
 
 def test_reviewed_daily_totals_and_late_food(api):

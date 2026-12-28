@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
-from app.body import checkins, insights, meals, plan, recovery
+from app.body import checkins, insights, meals, plan, recovery, screenshot
 from app.body.checkins import CheckIn, CheckInIn
 from app.body.exercises import CATALOGUE, CatalogueEntry
 from app.body.meals import DayTotals, Meal, MealDescription, MealDraft, MealIn, MealPhoto, MealRecheck, Targets
@@ -326,7 +326,7 @@ def put_targets(body: Targets, store: TargetsStore = Depends(get_targets_store))
 
 @router.post("/recovery/preview")
 def preview_recovery(body: recovery.Screenshot):
-    return recovery.preview(ocr.read_image(body.data), _today())
+    return screenshot.preview(ocr.read_words(body.data), _today())
 
 
 @router.get("/recovery")

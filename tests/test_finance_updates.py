@@ -1,3 +1,6 @@
+import pytest
+from fastapi import HTTPException
+
 from app.finance import imports
 from tests.conftest import AUTH
 from tests.test_finance_investments import FUND, STOCK, add, store  # noqa: F401
@@ -69,6 +72,19 @@ def test_screenshot_is_authenticated_and_preview_only(client, store, monkeypatch
     assert "cost" not in imports.screenshot_rows("ALPHA Qty 10 LTP 125", "stock")[0]
     csv = "Trade Date,Stock Code,Action,Quantity,Price\n02-Dec-2026,ALPHA,Sell,3,102.50"
     assert imports.trade_rows(csv) == [{"name": "ALPHA", "quantity": 3, "side": "sell", "cost": 102.50, "day": "2026-12-02"}]
+
+
+def test_trade_actions_are_read_or_refused_never_skipped():
+    def rows(*lines):
+        return imports.trade_rows("\n".join(["Trade Date,Stock,Action,Qty,Price", *lines]))
+
+    short = rows("01-Dec-2026,ALPHA,B,1,10", "02-Dec-2026,ALPHA,S,1,11", "02-Dec-2026,ALPHA,BUY,1,12")
+    assert [r["side"] for r in short] == ["buy", "sell", "buy"]
+    assert len(rows("01-Dec-2026,ALPHA,Buy,1,10", ",,,,", ",Total,,1,10")) == 1
+    for action in ("Bonus", ""):
+        with pytest.raises(HTTPException, match="Row 3") as refused:
+            rows("01-Dec-2026,ALPHA,Buy,1,10", f"01-Dec-2026,ALPHA,{action},1,10")
+        assert refused.value.status_code == 422
 
 
 def test_undo_trade_restores_fund_and_gain(client, store):  # noqa: F811

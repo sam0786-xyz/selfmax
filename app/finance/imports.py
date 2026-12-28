@@ -90,7 +90,7 @@ def trade_rows(data: str) -> list[dict]:
         records = list(csv.reader(io.StringIO(data)))
     except csv.Error:
         raise HTTPException(422, "Use a CSV export of the Trade Book.")
-    for line in records:
+    for number, line in enumerate(records, 1):
         if not headers:
             fields = {re.sub("[^a-z]", "", value.lower()): i for i, value in enumerate(line)}
             if "tradedate" in fields:
@@ -103,9 +103,12 @@ def trade_rows(data: str) -> list[dict]:
             return next((values[headers[n]].strip() for n in names if n in headers and headers[n] < len(values)), "")
 
         action = get("action", "buysell", "tradetype").lower()
-        if action not in ("buy", "sell"):
-            continue
         day = get("tradedate")
+        if not action and not day:
+            continue  # a total or a note, not a trade
+        action = {"b": "buy", "s": "sell"}.get(action, action)
+        if action not in ("buy", "sell"):
+            raise HTTPException(422, f"Row {number}: the action must be Buy or Sell. Nothing was imported.")
         for fmt in ("%d-%b-%Y", "%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d-%b-%y"):
             try:
                 day = datetime.strptime(day, fmt).date().isoformat()
