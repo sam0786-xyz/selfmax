@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Assistant } from "./assistant";
 import { BodyCard } from "./body";
-import { CardAlerts, CreditCards, Income, InvestmentsCard, ParentsMoneyCard } from "./finance";
+import { Money, FinanceSummary } from "./money";
 import { GrowthCard } from "./growth";
 import { MealsCard } from "./meals";
 import { SkinCard } from "./skin";
@@ -12,24 +13,8 @@ import { Tab, Tiles, Settings } from "./tiles";
 
 import { Icon, IconName, Skeleton } from "./ui";
 
-// Mirrors FinanceSummary in app/finance/client.py (CFO contract v1).
-type FinanceSummary = {
-  schema_version: 1;
-  current_balance: number;
-  days_left: number;
-  month: string;
-  spending_by_category: Record<string, number>;
-  spending_complete: boolean;
-  pending_review_count: number;
-  data_updated_at: string | null;
-  card?: CardAlerts | null;
-  cards?: CardAlerts[];
-};
-
 type Finance =
   { state: "loading" } | { state: "signed-out" } | { state: "ready"; summary: FinanceSummary } | { state: "unavailable"; requestId?: string };
-
-const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
 
 async function loadFinance(): Promise<Finance> {
   try {
@@ -62,6 +47,7 @@ function tabFromHash(): Tab {
 const SIGNED_IN = "selfmax.signed-in";
 
 export default function Home() {
+  const [version, setVersion] = useState(0);
   const [finance, setFinance] = useState<Finance>({ state: "loading" });
   const [signedInBefore, setSignedInBefore] = useState(false);
   const [tab, setTab] = useState<Tab>("today");
@@ -178,8 +164,9 @@ export default function Home() {
           </div>
         )}
         {finance.state === "signed-out" && <SignIn onSignedIn={refresh} />}
+        {signedIn && tab === "today" && <Assistant changed={() => { setVersion(v=>v+1); refresh(); }} />}
         {signedIn && (tab === "today" || tab === "review") && (
-          <Tiles review={tab === "review"} finance={finance.state === "ready" || finance.state === "loading" ? finance : { state: "unavailable" }} />
+          <Tiles key={version} review={tab === "review"} finance={finance.state === "ready" || finance.state === "loading" ? finance : { state: "unavailable" }} />
         )}
         {signedIn && tab === "growth" && <GrowthCard />}
         {signedIn && tab === "settings" && <Settings />}
@@ -192,11 +179,8 @@ export default function Home() {
           </>
         )}
         {signedIn && tab === "money" && (
-          <>
-            {finance.state === "loading" ? <Skeleton lines={4} /> : <FinanceCard finance={finance} />}
-            <ParentsMoneyCard />
-            <InvestmentsCard />
-          </>
+          <Money route={route} summary={finance.state === "ready" ? finance.summary : null}
+            loading={finance.state === "loading"} refresh={refresh} />
         )}
       </main>
     </div>
@@ -231,71 +215,5 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
       <button type="submit">Sign in</button>
       {error && <p className="error">{error}</p>}
     </form>
-  );
-}
-
-function FinanceCard({ finance }: { finance: Extract<Finance, { state: "ready" | "unavailable" }> }) {
-  if (finance.state === "unavailable") {
-    return (
-      <section className="card">
-        <h2>Finance</h2>
-        <p className="muted">Finance is unavailable right now.</p>
-        {finance.requestId && <p className="muted small">Request ID: {finance.requestId}</p>}
-        <Income spent={null} />
-        <CreditCards alerts={[]} />
-      </section>
-    );
-  }
-
-  const { summary } = finance;
-  const categories = Object.entries(summary.spending_by_category).sort(([, a], [, b]) => b - a);
-  const total = categories.reduce((sum, [, amount]) => sum + amount, 0);
-
-  return (
-    <section className="card">
-      <h2>Finance</h2>
-      <div className="stats">
-        <div>
-          <span className="label">Balance</span>
-          <span className="value">{inr.format(summary.current_balance)}</span>
-        </div>
-        <div>
-          <span className="label">Days left</span>
-          <span className="value">{summary.days_left}</span>
-        </div>
-        <div>
-          <span className="label">To review</span>
-          <span className="value">{summary.pending_review_count}</span>
-        </div>
-      </div>
-
-      <details>
-        <summary>
-          Spending in {new Date(`${summary.month}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long" })}: {inr.format(total)}
-          {!summary.spending_complete && <span className="muted"> (partial)</span>}
-        </summary>
-        {categories.length === 0 ? (
-          <p className="muted">No bank debits yet this month.</p>
-        ) : (
-          <ul className="categories">
-            {categories.map(([category, amount]) => (
-              <li key={category}>
-                <span>{category}</span>
-                <span>{inr.format(amount)}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </details>
-      <Income spent={total} />
-      <CreditCards alerts={summary.cards?.length ? summary.cards : summary.card ? [summary.card] : []} />
-      {!summary.spending_complete && <p className="muted small">The CFO no longer holds every transaction from this month, so totals may be low.</p>}
-      <p className="muted small">
-        Updated{" "}
-        {summary.data_updated_at
-          ? new Date(summary.data_updated_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
-          : "unknown"}
-      </p>
-    </section>
   );
 }

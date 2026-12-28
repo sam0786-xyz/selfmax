@@ -6,6 +6,7 @@ from google.cloud import firestore as fs
 
 from app.body.checkins import CheckIn
 from app.body.meals import Meal, Targets
+from app.body.recovery import Reading
 from app.body.workouts import TrainingProfile, Workout
 from app.platform import firestore
 from app.platform.schemas import Record
@@ -101,3 +102,7 @@ class TrainingStore:
 
 def get_training_store() -> TrainingStore:
     return TrainingStore()
+
+
+def get_recovery_store() -> DatedStore[Reading]:
+    return DatedStore("body_recovery", Reading, "day")

@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { Energy } from "./recovery";
 import { Ring, Sparkline, WeekDots, lastSevenDays } from "./charts";
 import { Training, TrainingWeek, WorkoutHero, preferredPlan } from "./training";
 import { hasDraft } from "./workout-form";
 import { UpNext } from "./today";
-import { Icon, IconName } from "./ui";
+import { Icon, IconName, useSlow, WAKING } from "./ui";
 
 // One-line summaries of each domain for the Today screen, each with its most common action.
 // Shapes mirror the endpoints each tile reads; see the matching domain component for the full types.
@@ -168,6 +169,7 @@ export function Tiles({ finance, review }: { finance: FinanceTileData; review: b
         </section>
       </div>
       <div className="stack">
+        <Energy review={review} />
         <MealsTile review={review} />
         <div className="tiles">
           <SkinTile />
@@ -256,7 +258,8 @@ export function Settings() {
 }
 
 function FinanceTile({ finance }: { finance: FinanceTileData }) {
-  if (finance.state === "loading") return <Tile tab="money" icon="finance" title="Finance" value={loading} sub="Balance" />;
+  const slow = useSlow(finance.state === "loading");
+  if (finance.state === "loading") return <Tile tab="money" icon="finance" title="Finance" value={loading} sub={slow ? WAKING : "Balance"} />;
   if (finance.state === "unavailable") return <Tile tab="money" icon="finance" title="Finance" value="—" sub={unavailable} />;
   const { summary } = finance;
   const synced = summary.data_updated_at
@@ -333,7 +336,7 @@ function MealsTile({ review }: { review: boolean }) {
         <div className="section-head small muted">
           <span>
             {targets.calories_kcal
-              ? `${round(Math.abs(targets.calories_kcal - kcal))} kcal ${kcal > targets.calories_kcal ? "over" : "left"}`
+              ? `${round(Math.abs(targets.calories_kcal - kcal))} kcal ${kcal > targets.calories_kcal ? "above food target" : "to food target"}`
               : "Set a calorie target"}
           </span>
           <span>{targets.protein_g ? `${round(Math.max(0, targets.protein_g - average("protein_g")))} g protein to go` : ""}</span>

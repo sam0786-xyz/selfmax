@@ -1,6 +1,10 @@
+import { useEffect, useState } from "react";
+
 // Small shared pieces: line icons (24px grid, drawn with the current text colour) and a loading placeholder.
 
 const PATHS = {
+  mic: "M9 5a3 3 0 0 1 6 0v6a3 3 0 1 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6",
+  send: "M12 20V4M5 11l7-7 7 7",
   today: "M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v12a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5zM4 10h16M8.5 3v4M15.5 3v4",
   finance: "M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5zM15 11h5v3h-5a1.5 1.5 0 0 1 0-3zM6 6l9-2.5V6",
   body: "M7 8v8M4.5 10v4M17 8v8M19.5 10v4M7 12h10",
@@ -31,6 +35,37 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     >
       <path d={PATHS[name]} />
     </svg>
+  );
+}
+
+/** True once something has been loading for 3 seconds: by then the CFO is probably starting up. */
+export function useSlow(loading: boolean) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!loading) return;
+    const timer = setTimeout(() => setSlow(true), 3000);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [loading]);
+  return slow;
+}
+
+export const WAKING = "Waking Personal CFO…";
+
+/** The loading placeholder for anything that waits for the CFO. */
+export function Waking({ lines }: { lines?: number }) {
+  const slow = useSlow(true);
+  return (
+    <>
+      {slow && (
+        <p className="muted small" role="status">
+          {WAKING}
+        </p>
+      )}
+      <Skeleton lines={lines} />
+    </>
   );
 }
 

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { CalendarGrid, LineChart } from "./charts";
 import { CheckInCard } from "./checkins";
+import { Energy, RecoveryEditor } from "./recovery";
 import { Training, TrainingWeek, WorkoutHero, ProfileEditor, preferredPlan, shortPlan } from "./training";
 import { hasDraft, openForEditing, WorkoutForm } from "./workout-form";
 import {
@@ -22,17 +23,17 @@ import {
   WorkoutSummary,
 } from "./workouts";
 
-type View = "plan" | "progress" | "history" | "measurements" | "settings";
+type View = "plan" | "recovery" | "progress" | "history" | "measurements" | "settings";
 
 export function BodyCard({ route }: { route: string }) {
   const [data, setData] = useState<Training | null>(null);
   const [failed, setFailed] = useState(false);
   const [form, setForm] = useState<{ plan: DayPlan | null; count: number }>({ plan: null, count: 0 });
-  const [focus, setFocus] = useState(hasDraft);
+  const [focus, setFocus] = useState(() => ["","start","plan"].includes(route) && hasDraft());
   const [finished, setFinished] = useState<string | null>(null);
   const [shortChoice, setShort] = useState<boolean | null>(null);
   const [error, setError] = useState("");
-  const views: View[] = ["plan", "progress", "history", "measurements", "settings"];
+  const views: View[] = ["plan", "recovery", "progress", "history", "measurements", "settings"];
   const [section, historyDate] = route.split("/");
   const view = views.find((v) => v === section) ?? "plan";
   const refresh = useCallback(async () => {
@@ -113,6 +114,7 @@ export function BodyCard({ route }: { route: string }) {
       {!focus && view === "plan" && current && data && (
         <>
           <div className="stack">
+            <Energy plan shorten={!current.rest && !current.done && !short && current.minutes > budget ? () => setShort(true) : undefined} />
             <WorkoutHero plan={current} start={() => reopen(current)} />
             {!current.rest && !current.done && (
               <>
@@ -231,6 +233,7 @@ export function BodyCard({ route }: { route: string }) {
           <TrainingCalendar workouts={data.workouts} />
         </>
       )}
+      {!focus && view === "recovery" && <RecoveryEditor />}
       {!focus && view === "measurements" && <CheckInCard />}
       {!focus && view === "settings" && data && <ProfileEditor data={data} refresh={refresh} />}
     </>

@@ -9,7 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from app.finance import card as cards
 from app.finance import client, parents
 from app.finance import income as plan
-from app.finance.card import Card, due_date, last_statement
+from app.finance.card import Bill, Card, Status, due_date, last_statement
 from app.finance.client import CardSummary, FinanceSummary
 from app.finance.store import get_finance_store
 from app.platform.recommendations import review
@@ -27,10 +27,11 @@ OWED_URGENT_DAYS = 30  # still owing parents this long after the amount on hand 
 async def current(today: date, now: datetime) -> list[Recommendation]:
     """Raises client.FinanceUnavailable."""
     store = get_finance_store()
+    summary = await client.fetch_summary()
     income, settings, entries, on_hand = await run_in_threadpool(
-        lambda: (store.income(), store.cards(), store.parents_entries(), store.parents_on_hand())
+        lambda: (store.income(), cards.settle(store, summary.card_payments, today), store.parents_entries(), store.parents_on_hand())
     )
-    proposed = propose(await client.fetch_summary(), today, now, plan.view(income).total, settings)
+    proposed = propose(summary, today, now, plan.view(income).total, settings)
     return proposed + owed_to_parents(entries, on_hand, today, now)
 
 
@@ -57,6 +58,8 @@ def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0
         )
 
     spent = sum(summary.spending_by_category.values())
+    if summary.personal_spending_by_category is not None:
+        spent = sum(summary.personal_spending_by_category.values()) + sum(c.spent_this_month for c in summary.all_cards())
     days_elapsed = today.day
     if summary.spending_complete and summary.month == today.strftime("%Y-%m") and days_elapsed >= PACE_FROM_DAY and spent > 0:
         per_day = spent / days_elapsed
@@ -71,7 +74,7 @@ def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0
                     f"At this pace, your balance runs out about {short:.0f} days early",
                     f"You have spent {_inr(spent)} in {days_elapsed} days this month ({_inr(per_day)} a day). "
                     f"At that rate {_inr(summary.current_balance)} lasts about {lasts:.0f} days, and {summary.days_left} days are left.",
-                    "Bank debits this month divided by the days so far, compared with the CFO balance and days left.",
+                    "Personal spending this month divided by the days so far, compared with the CFO balance and days left.",
                     evidence,
                     now,
                     priority=Priority.HIGH if summary.current_balance <= 0 else Priority.NORMAL,
@@ -86,7 +89,7 @@ def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0
                     f"At this pace, you spend about {_inr(projected - income)} more than you earn this month",
                     f"You have spent {_inr(spent)} in {days_elapsed} days ({_inr(per_day)} a day). "
                     f"At that rate the month comes to about {_inr(projected)}, against {_inr(income)} of income.",
-                    "Bank debits this month divided by the days so far, times the days in the month, compared with your income plan.",
+                    "Personal spending this month divided by the days so far, times the days in the month, compared with your income plan.",
                     evidence,
                     now,
                 )
@@ -94,9 +97,42 @@ def propose(summary: FinanceSummary, today: date, now: datetime, income: int = 0
     alerts = {c.key: c for c in summary.all_cards()}
     for card in settings:
         recommendations += _collect_emis(card, today, now)
+        payments = None if summary.card_payments is None else summary.card_payments.get(card.key, [])
+        bills = cards.bills(card, payments, today)
+        for bill in bills:
+            recommendations += _bill(card, bill, today, now)
         if card.key in alerts:
-            recommendations += _card(card, alerts[card.key], today, now)
+            unsaved = next((b for b in bills if b.amount is None), None)
+            recommendations += _card(card, alerts[card.key], unsaved, payments is not None, today, now)
     return recommendations
+
+
+def _rupees(paise: int) -> str:
+    return f"₹{paise // 100:,}" + (f".{paise % 100:02}" if paise % 100 else "")
+
+
+def _bill(card: Card, bill: Bill, today: date, now: datetime) -> list[Recommendation]:
+    evidence = [Evidence(source="finance/card", description="Saved statement and emailed payments", observed_at=None)]
+    key = f"finance.statement:{card.key}:{bill.statement_on}"
+    if bill.status == Status.VERIFY:
+        payment = next(p for p in bill.payments if p.use == "ask")
+        seen = f"{_rupees(payment.amount_paise)} was paid on {payment.paid_on.day} {payment.paid_on:%b}."
+        ask = "Enter the bill in Money to check it is paid in full." if bill.amount is None else "Say in Money which bill it was for."
+        return [review(
+            Domain.FINANCE, f"{key}:verify:{payment.id}", f"Verify your {card.name} payment", f"{seen} {ask}",
+            "The bank emailed a payment that cannot be matched to a bill with certainty.", evidence, now,
+        )]
+    days = (bill.due_on - today).days
+    if bill.amount is None or bill.status == Status.PAID or days > 7:
+        return []
+    stage = days if days in (7, 3, 1, 0) else "late" if days < 0 else "open"
+    return [review(
+        Domain.FINANCE, f"{key}:{stage}",
+        f"{card.name} · {_rupees(bill.left_paise)} {'overdue' if days < 0 else 'due ' + bill.due_on.strftime('%d %b')}",
+        f"Payments so far total {_rupees(bill.paid_paise)}. Check the remaining balance in Bills.",
+        "The bill saved in Money, less the payments recorded for it.",
+        evidence, now, priority=Priority.HIGH if days <= 2 else Priority.NORMAL,
+    )]
 
 
 def _collect_emis(card: Card, today: date, now: datetime) -> list[Recommendation]:
@@ -124,28 +160,33 @@ def _collect_emis(card: Card, today: date, now: datetime) -> list[Recommendation
     ]
 
 
-def _card(card: Card, alerts: CardSummary, today: date, now: datetime) -> list[Recommendation]:
+def _card(
+    card: Card, alerts: CardSummary, unsaved: Bill | None, payments_known: bool, today: date, now: datetime
+) -> list[Recommendation]:
     evidence = [Evidence(source="finance/card", description="Latest card alert read by the CFO", observed_at=alerts.available_limit_at)]
     balance = card.limit - alerts.available_limit
     statement = last_statement(card, today)
     due = due_date(card, statement)
     recommendations = []
-    paid = alerts.last_payment_on is not None and alerts.last_payment_on > statement
+    # An older CFO says only when the latest payment was; otherwise `_bill` has already asked about a payment.
+    payment_seen = not payments_known and alerts.last_payment_on is not None and alerts.last_payment_on > statement
+    reminds = unsaved is not None and unsaved.status == Status.DUE
 
     # Only statements after the CFO started reading alerts: an earlier "statement" may predate the card.
-    if due is not None and not paid and alerts.tracking_since.date() < statement and 0 <= (due - today).days <= BILL_NOTICE_DAYS:
+    if due is not None and reminds and alerts.tracking_since.date() < statement and 0 <= (due - today).days <= BILL_NOTICE_DAYS:
         recommendations.append(
             review(
                 Domain.FINANCE,
                 f"finance.card_bill:{statement}" if card.key == "idfc" else f"finance.card_bill:{card.key}:{statement}",
-                f"Pay your {card.name} bill in full by {due.day} {due:%b}",
+                (f"Verify your {card.name} payment by {due.day} {due:%b}" if payment_seen
+                 else f"Pay your {card.name} bill in full by {due.day} {due:%b}"),
                 f"Pay the total amount due on the {statement.day} {statement:%b} statement (in the card's app), not just the minimum. "
                 f"The card's balance today is about {_inr(max(balance, 0))}, including anything spent since the statement.",
                 "Paying the full statement balance by the due date avoids interest and late fees, and builds your repayment record. "
                 f"Dates from your card settings: statement on day {card.statement_day}, due on day {card.due_day}.",
                 evidence,
                 now,
-                priority=Priority.HIGH if (due - today).days <= BILL_URGENT_DAYS else Priority.NORMAL,
+                priority=Priority.HIGH if (due - today).days <= BILL_URGENT_DAYS and not payment_seen else Priority.NORMAL,
             )
         )
 

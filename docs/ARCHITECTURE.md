@@ -173,12 +173,15 @@ Investment research must distinguish verified financial data from model-generate
 
 #### Kept in SELFMAX
 
-Two things the CFO does not track live in the SELFMAX `finance` module, which reads the CFO only through the summary endpoint and never writes to it:
+SelfMax reads the authenticated CFO summary and keeps the following records separately.
 
-- **Income plan:** the monthly income sources the user enters (salary, family support, ...). The Finance card compares it with this month's CFO spending: income minus bank debits so far, and the savings rate.
-- **Credit cards:** each card's settings (name, limit, statement day, due day), entered by the user, for the IDFC FIRST card (`idfc`) and the ICICI card (`icici`), plus EMIs on a card that someone else pays the user for (name, amount, months, booking date). Installments are counted from the statement dates: one per statement after booking, the amount divided by the months (interest and GST, if any, are billed on top and are not known). What is spent comes from the CFO, which reads each card's alerts with fixed patterns (no model) and keeps them apart from the bank wallet; for the ICICI card it also reads bill-payment emails. The summary's `cards` list has totals only: the available limit from the newest alert, the total limit if the bank states it, this month's card spending, when tracking started, and the last bill payment. Card purchases are not in `spending_by_category`; the bill payment from the bank account is.
-- **Parents' money:** money the user keeps for their parents, entered by hand: what they gave, household costs paid from it at their request, and what was handed back give what is theirs. The user updates one amount, what they have of it right now; what they owe back is theirs less that. Older "used" and "put back" entries stay listed but are no longer counted. It does not record which account the money sits in; the CFO sees the bank side.
-- **Investments:** a hand-kept snapshot of holdings (NSE stocks and ETFs by symbol, mutual funds by AMFI scheme code, fixed deposits), valued with official end-of-day prices: NSE's daily bhavcopy (closing prices; BSE's bhavcopy, in the same format, when NSE refuses the request, as it does from some cloud networks) and AMFI's NAV file. These are whole-market public files, downloaded as they are, so the exchanges and AMFI receive nothing about the user's holdings. A price the user enters is used when it is newer than the official one. Fixed deposit values are estimates from the rate (quarterly compounding). SELFMAX shows numbers only: no buy, hold, or sell verdicts, and no model is called.
+- **Money overview** subtracts family entitlements, recorded unpaid bills and savings earmarked in the same wallet from the CFO balance. A missing statement amount is flagged. The net worth estimate uses tracked investments, outstanding reimbursements and card balances. Alert balances can lag payments.
+- **Activity** combines personal bank spending with card purchases. Open Personal CFO to correct categories, match reimbursement credits or review individual transactions. The monthly income plan is separate from actual income.
+- **Family money** tracks shared, Father and Mother entitlements against pooled cash. Earlier entries remain shared. A cash count establishes a baseline. New entries after the count adjust it automatically. Returning held money reduces both cash and the entitlement. Direct repayment from personal funds reduces only the entitlement.
+- **Bills** stores each card statement's amount and any payment the user typed. What a statement still owes is worked out in one place (`app/finance/card.py`, `bills`), in whole paise, and Money, Bills, Today's reminders and the command bar all show that result: *Payment due*, *Partially paid*, *Payment detected, verify balance* or *Fully paid*. Saved balances remain editable after the due date. Monthly bank bills and savings goals share the plan document.
+- **Card payments** the banks emailed come from the CFO with an ID each. A payment counts by itself only when it falls between one statement and the next, no earlier saved bill is open, and the user had not already typed a payment for that bill. Otherwise the user is asked what it was for, and it is not counted until answered. The answer is kept on the card by payment ID, so one payment never settles two statements and a settled bill stays settled after the CFO drops the payment. While the CFO is unreachable, open bills say that newer payments are unavailable. Every card write carries the revision it was based on; an outdated one is refused (`409`).
+- **Portfolio** holds NSE stocks, ETFs, AMFI mutual funds and estimated fixed deposits. Buy and sell entries use weighted average cost for performance tracking. An updated holdings snapshot records new totals without inferring execution prices. Only an explicit sale or redemption can close a holding. Undo restores the preceding position. The public price downloads contain the whole market and disclose no holdings.
+- **Screenshot imports** run Tesseract with English language data in the SelfMax container. Install the same command for local development. The preview processes images in memory without an external model or persistent upload. Use labelled quantities, average prices or invested amounts. Confirm each change after matching the instrument. The optional equity CSV reader expects Trade Date, Stock Code, Action (Buy, Sell, B or S), Quantity and Price columns; any other action on a trade row stops the import and names the row. Imports never place orders or write bank transactions.
 
 #### Integration rule
 
@@ -205,19 +208,23 @@ Authorization: Bearer <Google-signed ID token>
 | `month` | Current month in IST, `YYYY-MM` |
 | `spending_by_category` | This month's bank-synced debits (ground truth, not voice intents), ₹ per category |
 | `spending_complete` | `false` if the CFO's recent-transactions window no longer covers the whole month; show totals as partial |
-| `pending_review_count` | Bank debits awaiting classification in the CFO |
+| `personal_spending_by_category` | Optional personal share of bank spending, excluding transfers, investments, lending and card settlements |
+| `income_received` | Monthly credits classified as income |
+| `reimbursements_due` | Aggregate outstanding amount for family expenses paid on behalf of others |
+| `pending_review_count` | Bank debits and credits awaiting classification in the CFO |
 | `data_updated_at` | When the CFO's data last changed, or `null` |
 | `card` | Optional (added within v1): `available_limit`, `available_limit_at`, `spent_this_month`, `tracking_since` from the IDFC card's purchase alerts, or `null` before any alert is read. Kept for older SELFMAX versions |
 | `cards` | Optional (added within v1): every card with an alert read, each with `key` (`idfc` or `icici`), the fields of `card`, and `total_limit`, `last_payment_on`, `last_payment_amount` where the bank sends them |
+| `card_payments` | Optional (added within v1): the bill payments kept for each card key, each with `id`, `paid_on` and `amount_paise`. Also sent for a card whose limit is not known yet, which `cards` leaves out |
 | `balance_history` | Optional (added within v1): end-of-day runway balances for the last 30 days, oldest first, as `date` and `balance`; days before the CFO's oldest kept entry are left out. Today's is the current balance |
 
-Individual transactions, payees, UPI IDs, and debts are never returned.
+Individual transactions, payees, UPI IDs and debt records stay in Personal CFO.
 
 **Compatibility:** adding an optional field is allowed within v1. SELFMAX ignores fields it does not know, so the CFO can be deployed first, and logs their names (never their values) so a field that should not be sent is noticed. Removing or changing a field needs a new `schema_version`.
 
 **Authentication:** the SELFMAX Cloud Run service account requests a Google-signed ID token for the CFO's `SELFMAX_AUDIENCE`. The CFO verifies the signature, the audience, and that the token's verified email is `SELFMAX_SERVICE_ACCOUNT`. There is no shared secret to store or rotate. The CFO refuses all requests (`503`) until both values are configured, and it rejects its own dashboard token on this endpoint.
 
-**Failure handling:** the Finance adapter uses a short timeout and treats any error or non-`200` response as "Finance unavailable" for the dashboard, without affecting other modules.
+**Failure handling:** the Finance adapter waits up to 15 seconds, enough for a CFO that has scaled to zero to start, and requests made at the same time share one call. The dashboard says it is waking the CFO after about 3 seconds. The adapter treats any error or non-`200` response as "Finance unavailable" for the dashboard, without affecting other modules.
 
 #### Existing cloud processing
 
@@ -249,7 +256,7 @@ A personal training and nutrition tracking system.
 - After Finish, `GET /v1/body/workouts/{id}/summary` (`app/body/insights.py`; no model) gives the weight lifted against the last workout of the same split, new bests, and what to aim for next. Weight lifted leaves out assisted machines. A best is more weight (or less assistance) than ever, or more reps at the best weight; a first session is not one.
 - Weekly sets: `GET /v1/body/workouts/weekly-sets` counts direct sets per muscle over the last 7 days, with legs split into quads, hamstrings and calves, against 10–20 a week (a [2017 meta-analysis](https://link.springer.com/10.1007/s40279-017-0762-7) found more growth with more weekly sets, and a [2022 review](https://pubmed.ncbi.nlm.nih.gov/35291645/) suggests 12–20 for trained young men).
 - Next-session loads by double progression (`suggest_load` in `app/body/workouts.py`): when every set at the top weight reached 12 reps, add 2.5 kg; when the reps fell away under 6 within the session, drop about 10%; otherwise keep the weight. Steady low reps such as 5x5 keep their weight. Bodyweight exercises get no load suggestion. On an assisted machine (any name containing "assisted", such as the assisted pull-up and dip machines) the weight is assistance, so the hardest set is the one with the least, progress means 5 kg less assistance, and charts, stall checks, and suggestions all read it that way. The workout form shows the plan's note or this suggestion under each exercise, with a one-tap "Use".
-- Recovery and activity trends.
+- Body → Recovery accepts dated readings and Noise REP screenshots. The preview uses server-side Tesseract in memory and pairs each label with the number beside, above or below it by position (`app/body/screenshot.py`). A figure that was hard to read or fits two labels is left blank and listed as unclear. Confirmed fields replace matching counters for the date in `body_recovery`, with a revision check. Images and OCR text are discarded. Today, Meals and Weekly review use total burn or the sum of resting and active energy. Weekly net energy includes only days the user confirms, and a change to logged calories invalidates that confirmation. Score thresholds are display heuristics. They never change scheduled workouts or loads.
 - Weight and body measurements, in a weekly check-in (`body_checkins`: date, bodyweight, waist, whether the photos were taken, and a note).
 - Dated physique progress photographs, kept in a private Apple Photos album; SELFMAX stores only the weekly check-in, never the photos. A Today reminder (`body.weekly_checkin`, keyed by ISO week so a dismissal lasts the week) asks for a check-in a week after the last one, or once training has been logged if there is none yet.
 - Apple Health and Apple Watch integration, subject to user-granted permissions.
@@ -371,6 +378,10 @@ The platform should provide:
 9. Platform-level audit and operational metadata.
 
 The platform should not become the owner of all domain records. Each agent owns its own domain data.
+
+### Today assistant
+
+The home command bar (`dashboard/app/commands.ts`) matches supported requests in the browser. Navigation opens a dashboard route. Summaries read authenticated domain APIs and report unavailable sections independently. Writes use those same domain APIs after a preview and explicit confirmation. The browser may process microphone audio remotely, so dictation asks first and leaves an editable transcript. Only an explicitly requested meal estimate passes its description to the existing model workflow. Neither raw commands nor band images are submitted to a language model.
 
 ### Agent communication
 
@@ -720,7 +731,7 @@ The daily overview (`GET /v1/today`) asks each agent for recommendations every t
 | Skin | Check-in | No skin check-in for 7 days, once the user has done one |
 | Skin | Repeated reaction | A product is suspected in 2 or more reactions within 30 days (high priority); suggests pausing it and seeing a dermatologist if a reaction is severe, spreads, or does not settle |
 | Finance | Spending pace | From day 5 of the month, bank debits so far per day would use up the balance at least 2 days before month-end |
-| Finance | Card bill | From 5 days before a card's due date until that day (high priority in the last 2), for a statement made after the CFO started reading that card's alerts, unless a bill payment after the statement has been seen; needs the due day in the card settings |
+| Finance | Card bill | Saved unpaid amounts are flagged within seven days and when overdue. A bill with no saved amount, or with a payment to confirm, asks the user to verify it; a fully paid one is not mentioned |
 | Finance | Collect EMIs | From a statement until its due date (or 15 days if the due day is not set): the installments of EMIs someone else pays the user for that the statement bills |
 | Finance | Parents' money owed | What the user has of their parents' money is less than what is theirs (at most once a week; high priority 30 days after the amount on hand was entered) |
 | Finance | Card balance | A card's limit minus the newest alert's available limit is over 30% of the limit (at most once a statement cycle); names the EMI principal not yet billed and the user's own use |
@@ -800,7 +811,7 @@ Start with straightforward HTTP APIs and a modular platform. Add background queu
 
 **Budget:** the total running cost of SELFMAX and the Personal CFO together is targeted at under **₹500/month**. This figure is unverified until Gemini usage is estimated in Stage 0 and measured in use.
 
-**Exception:** the CFO deliberately keeps one always-on instance (minimum instances 1, maximum 2, 1 vCPU, 512 MiB; it runs as its own service account, `personal-cfo-run`, with only Firestore and its own secrets) so Action Button requests never wait for a cold start. Idle instance time is billed, so this alone likely takes total spend above ₹500/month; check the GCP billing report for the actual figure. The ₹500 target still applies to SELFMAX and model usage.
+**Personal CFO:** also minimum instances 0 (maximum 2, 1 vCPU, 512 MiB; it runs as its own service account, `personal-cfo-run`, with only Firestore and its own secrets), so idle time is not billed. The first request after a quiet period waits about 7–8 seconds for it to start.
 
 ### Setup
 
@@ -985,7 +996,7 @@ Daily opens alone do not prove value. Measure whether SELFMAX improves decisions
 - Database: Firestore.
 - Model provider: Gemini through OpenRouter.
 - Background jobs: Cloud Scheduler.
-- Budget: under ₹500/month for SELFMAX and the CFO together, except the CFO's deliberately always-on instance (see [Hosting and cost](#hosting-and-cost)).
+- Budget: under ₹500/month for SELFMAX and the CFO together (see [Hosting and cost](#hosting-and-cost)).
 - Sign-in: one private access token, exchanged for an httpOnly session cookie (the CFO's pattern); Shortcuts send it as a header. Firebase Authentication is deferred until there is a need for it.
 - Region: `us-central1`, the same as the CFO.
 - Finance integration: one read-only summary endpoint, authenticated with Google-signed ID tokens (see [Integration contract (v1)](#integration-contract-v1)).

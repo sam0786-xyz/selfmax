@@ -9,6 +9,7 @@ contract v1 before SELFMAX is updated; their names (never values) are logged,
 so a field that should not be sent is noticed.
 """
 
+import asyncio
 import json
 import logging
 from datetime import date
@@ -17,13 +18,14 @@ from typing import Literal
 import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 
+from app.finance.card import Payment
 from app.platform import config
 
 logger = logging.getLogger("selfmax")
 
 METADATA_IDENTITY_URL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity"
 METADATA_TIMEOUT_S = 2
-CFO_TIMEOUT_S = 5
+CFO_TIMEOUT_S = 15  # a sleeping CFO needs 7 to 8 seconds to start
 
 
 class FinanceUnavailable(Exception):
@@ -61,9 +63,13 @@ class FinanceSummary(_Contract):
     month: str
     spending_by_category: dict[str, int]
     spending_complete: bool
+    personal_spending_by_category: dict[str, int] | None = None
+    income_received: int | None = None
+    reimbursements_due: int | None = None
     pending_review_count: int
     data_updated_at: AwareDatetime | None
     card: CardSummary | None = None  # added within v1: the IDFC card; absent from CFOs that do not read card alerts
+    card_payments: dict[str, list[Payment]] | None = None  # emailed bill payments by card; None from CFOs that do not send them
     cards: list[CardSummary] = []  # added within v1: every card with an alert read
     balance_history: list[DailyBalance] = []  # added within v1: end-of-day balances for the last 30 days, oldest first
 
@@ -72,7 +78,18 @@ class FinanceSummary(_Contract):
         return self.cards or ([self.card] if self.card else [])
 
 
+_shared: asyncio.Task | None = None
+
+
 async def fetch_summary(transport: httpx.AsyncBaseTransport | None = None) -> FinanceSummary:
+    """The CFO's summary. Callers that ask while a request is running share it; nothing is kept once it is done."""
+    global _shared
+    if _shared is None or _shared.done():
+        _shared = asyncio.create_task(_fetch(transport))
+    return await asyncio.shield(_shared)  # a caller that gives up does not stop it for the others
+
+
+async def _fetch(transport: httpx.AsyncBaseTransport | None) -> FinanceSummary:
     if not config.CFO_BASE_URL or not config.CFO_AUDIENCE:
         raise FinanceUnavailable("CFO integration is not configured")
     try:

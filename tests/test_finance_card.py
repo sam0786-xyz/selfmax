@@ -88,8 +88,8 @@ EMI = {"name": "X", "amount": 1, "months": 6, "booked_on": "2026-01-01"}
 class TestRoutes:
     def test_empty_then_saved(self, client, store):  # noqa: F811
         assert client.get("/v1/finance/cards", headers=AUTH).json() == []
-        body = {"name": " Example Card ", "limit": 10000, "statement_day": 22, "due_day": None}
-        saved = client.put("/v1/finance/cards/idfc", headers=AUTH, json=body).json()["card"]
+        body = {"name": " Example Card ", "limit": 10000, "statement_day": 22, "due_day": None, "revision": 0}
+        saved = client.put("/v1/finance/cards/idfc", headers=AUTH, json=body).json()
         assert (saved["name"], saved["due_day"], saved["key"], saved["id"]) == ("Example Card", None, "idfc", "current")
         emi = {"name": " Phone ", "amount": 12000, "months": 6, "booked_on": "2026-10-01"}
         client.put("/v1/finance/cards/icici", headers=AUTH, json={**body, "name": "Other Card", "emis": [emi]})
@@ -103,9 +103,10 @@ class TestRoutes:
     @pytest.mark.parametrize(
         "path, body",
         [
-            ("idfc", {"name": "Card", "limit": 10000, "statement_day": 32}),
-            ("other", {"name": "Card", "limit": 10000, "statement_day": 2}),  # not a known card
-            ("icici", {"name": "Card", "limit": 10000, "statement_day": 2, "emis": [{**EMI, "months": 61}]}),
+            ("idfc", {"name": "Card", "limit": 10000, "statement_day": 32, "revision": 0}),
+            ("idfc", {"name": "Card", "limit": 10000, "statement_day": 2}),  # a page from before revisions
+            ("other", {"name": "Card", "limit": 10000, "statement_day": 2, "revision": 0}),  # not a known card
+            ("icici", {"name": "Card", "limit": 10000, "statement_day": 2, "revision": 0, "emis": [{**EMI, "months": 61}]}),
         ],
     )
     def test_rejects_bad_settings(self, client, store, path, body):  # noqa: F811
@@ -158,14 +159,14 @@ def test_card_use_names_the_emis_and_own_use():
     assert "About ₹60,000 of it is EMIs not yet billed" in use.summary and "your own use is about ₹1,000" in use.summary
 
 
-def test_no_bill_reminder_once_the_statement_is_paid():
+def test_payment_alert_requires_confirmation():
     def bill_titles(last_payment_on):
         data = summary().model_dump(mode="json") | {"cards": [icici_alerts(available=99000, last_payment_on=last_payment_on)]}
         return [r.title for r in propose(FinanceSummary.model_validate(data), date(2027, 1, 2), NOW, settings=[icici(emis=[])])]
 
     assert bill_titles(None) == ["Pay your Other Card bill in full by 5 Jan"]
     assert bill_titles("2026-12-17") == ["Pay your Other Card bill in full by 5 Jan"]  # paid before the 18 Dec statement
-    assert bill_titles("2026-12-20") == []
+    assert bill_titles("2026-12-20") == ["Verify your Other Card payment by 5 Jan"]
 
 
 def test_older_cfo_sends_only_the_idfc_card():

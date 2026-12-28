@@ -98,7 +98,8 @@ class TestRoutes:
         response = client.post("/v1/finance/parents/entries", headers=AUTH, json=body)
         assert response.status_code == 201
         assert response.json()["held"] == 5000
-        assert response.json()["owed"] is None
+        assert response.json()["owed"] == 0
+        assert response.json()["on_hand"] == 5000
         (saved,) = response.json()["entries"]
         assert saved["note"] == "Kept for them"
 

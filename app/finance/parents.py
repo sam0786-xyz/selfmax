@@ -1,20 +1,10 @@
-"""Money held for the user's parents, entered by hand.
-
-Parents sometimes give money to keep for them. Household costs they ask for
-are paid from it, and some is handed back. Two numbers follow:
-
-- held: what belongs to the parents (received, less household costs and what
-  was handed back), from the entries;
-- on hand: what the user says they have of it right now, one amount they update.
-
-What the user has to put back is held less on hand. Entries of the older
-"used" and "repaid" kinds are still listed but no longer counted: the amount on
-hand replaces them. Which account the money sits in is not tracked: the CFO
-sees the bank side.
+"""Family entitlements and cash. Apply new entries to the last cash count.
+Legacy entries already reflected in that count have no automatic cash effect.
 """
 
 from datetime import date
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import Field
 
@@ -27,14 +17,18 @@ class Kind(StrEnum):
     RECEIVED = "received"  # they gave money to keep
     HOUSEHOLD = "household"  # paid for something they asked for
     GAVE_BACK = "gave_back"  # handed back to them
+    DRAW = "draw"
+    RESTORE = "restore"
+    DIRECT = "direct"
     USED = "used"  # older entries only: listed, not counted, not accepted any more
     REPAID = "repaid"  # older entries only, as above
 
 
-COUNTED = (Kind.RECEIVED, Kind.HOUSEHOLD, Kind.GAVE_BACK)
+COUNTED = (Kind.RECEIVED, Kind.HOUSEHOLD, Kind.GAVE_BACK, Kind.DIRECT, Kind.DRAW, Kind.RESTORE)
 
 
 class EntryIn(StrictModel):
+    person: Literal["Parents", "Father", "Mother"] = "Parents"
     kind: Kind
     amount: int = Field(gt=0, le=10_000_000)
     happened_on: date
@@ -42,7 +36,7 @@ class EntryIn(StrictModel):
 
 
 class Entry(Record, EntryIn):
-    pass
+    automatic: bool = False
 
 
 class OnHandIn(StrictModel):
@@ -54,6 +48,7 @@ class OnHand(Record, OnHandIn):
 
 
 class ParentsView(StrictModel):
+    balances: dict[str, int]
     held: int
     on_hand: int | None  # None until the user enters it
     on_hand_on: date | None
@@ -66,16 +61,22 @@ def _sum(entries: list[EntryIn], *kinds: Kind) -> int:
 
 
 def held(entries: list[EntryIn]) -> int:
-    return _sum(entries, Kind.RECEIVED) - _sum(entries, Kind.HOUSEHOLD, Kind.GAVE_BACK)
+    return _sum(entries, Kind.RECEIVED) - _sum(entries, Kind.HOUSEHOLD, Kind.GAVE_BACK, Kind.DIRECT)
 
 
 def view(entries: list[Entry], on_hand: OnHand | None) -> ParentsView:
     theirs = held(entries)
+    changes = [e for e in entries if e.automatic and (not on_hand or e.created_at > on_hand.created_at)]
+    cash = None
+    if on_hand or (entries and all(e.automatic for e in entries)):
+        cash = (on_hand.amount if on_hand else 0) + _sum(changes, Kind.RECEIVED, Kind.RESTORE)
+        cash -= _sum(changes, Kind.HOUSEHOLD, Kind.GAVE_BACK, Kind.DRAW)
     return ParentsView(
+        balances={person: held([e for e in entries if e.person == person]) for person in ("Father", "Mother", "Parents")},
         held=theirs,
-        on_hand=on_hand.amount if on_hand else None,
-        on_hand_on=on_hand.as_of if on_hand else None,
-        owed=max(theirs - on_hand.amount, 0) if on_hand else None,
+        on_hand=cash,
+        on_hand_on=on_hand.as_of if on_hand else max((e.happened_on for e in changes), default=None),
+        owed=max(theirs - cash, 0) if cash is not None else None,
         entries=sorted(entries, key=lambda e: (e.happened_on, e.created_at), reverse=True),
     )
 
@@ -84,7 +85,9 @@ def problem(entries: list[EntryIn], new: EntryIn) -> str | None:
     """Why the new entry cannot be right, or None: nothing is spent or handed back beyond what is theirs."""
     if new.kind not in COUNTED:
         return "Update how much you have instead: what you owe is worked out from it."
-    theirs = held(entries)
-    if new.kind != Kind.RECEIVED and new.amount > theirs:
+    theirs = held([e for e in entries if e.person == new.person])
+    if new.kind in (Kind.HOUSEHOLD, Kind.GAVE_BACK, Kind.DIRECT) and new.amount > theirs:
+        if new.person != "Parents":
+            return f"Only ₹{theirs:,} belongs to {new.person}. Check the selected account."
         return f"₹{theirs:,} of the money is your parents'. Record only the part paid from it."
     return None

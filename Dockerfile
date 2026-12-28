@@ -8,6 +8,7 @@ RUN npm run build
 
 # Stage 2: the FastAPI app, serving the dashboard from dashboard/out.
 FROM python:3.13-slim
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng && apt-get clean
 COPY --from=ghcr.io/astral-sh/uv:0.12 /uv /usr/local/bin/uv
 WORKDIR /srv
 COPY pyproject.toml uv.lock ./
