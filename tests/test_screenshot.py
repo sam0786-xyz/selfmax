@@ -112,3 +112,71 @@ def test_real_ocr(placement, columns, dark):
     result = preview(read_words(base64.b64encode(buffer.getvalue()).decode()), TODAY)
     assert result["metrics"].items() <= RIGHT.items()
     assert len(result["metrics"]) >= 5, result  # the odd figure may be left for the user
+
+
+def rep_home(effort="31"):
+    """The Noise REP home screen: scores in coloured rings, vitals under icons, and the day's activities."""
+    image = Image.new("RGB", (1206, 2622), (8, 14, 40))
+    pen = ImageDraw.Draw(image)
+
+    def text(x, y, size, value, fill="white"):
+        pen.text((x, y), value, font=ImageFont.load_default(size), fill=fill, anchor="mm")
+
+    for x, y, value, label, color in [
+        (209, 704, "73", "Sleep", (145, 80, 255)),
+        (603, 602, "64", "Recovery", (60, 175, 35)),
+        (997, 704, effort, "Effort", (255, 100, 20)),
+    ]:
+        pen.ellipse((x - 120, y - 120, x + 120, y + 120), fill=(14, 18, 20))
+        pen.arc((x - 150, y - 150, x + 150, y + 150), -90, 170, fill=color, width=18)
+        text(x, y, 74, value)
+        text(x, y + 215, 42, label)
+    text(120, 1184, 52, "Vitals")
+    for x, value, label in [(158, "48", "HRV"), (411, "61", "RHR"), (663, "15", "RR"), (915, "97 %", "SpO2")]:
+        pen.ellipse((x - 108, 1282, x + 108, 1498), fill=(18, 22, 25))
+        for i in range(4):  # an icon
+            pen.line((x - 28 + i * 18, 1375, x - 22 + i * 18, 1330 + (i % 2) * 20), fill=(200, 200, 200), width=7)
+        text(x, 1427, 50, value)
+        text(x, 1542, 42, label)
+    text(170, 1696, 54, "Highlights")
+    for y, name, detail, value, unit in [(1848, "Walking", "82 kcal", "12", "effort"), (2040, "Sleep", "Total sleep: 6h 48min", "73", "")]:
+        text(500, y - 28, 42, name)
+        text(560, y + 32, 36, detail, (170, 175, 180))
+        text(1066, y - 18, 48, value)
+        text(1062, y + 34, 30, unit)
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return preview(read_words(base64.b64encode(buffer.getvalue()).decode()), TODAY)["metrics"]
+
+
+REP_HOME = {
+    "sleep_score": 73, "recovery": 64, "effort": 31, "sleep_minutes": 408, "hrv": 48, "resting_hr": 61, "respiration": 15, "spo2": 97,
+}
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="needs Tesseract")
+def test_noise_rep_home_screen():
+    found = rep_home()
+    assert found.items() <= REP_HOME.items()
+    assert found.keys() >= {"sleep_score", "recovery", "effort", "hrv", "resting_hr", "respiration"}, found
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="needs Tesseract")
+def test_a_walk_s_effort_is_not_the_day_s():
+    assert "effort" not in rep_home(effort="")
+
+
+def test_an_activity_s_effort_is_not_the_day_s():
+    small = [("12", 1000, 900, 48), ("effort", 990, 960, 30)]
+    assert preview(words(small), TODAY) == {"day": None, "metrics": {}, "unclear": []}
+    assert preview(words([("31", 1000, 200, 74), ("Effort", 980, 420, 42), *small]), TODAY)["metrics"] == {"effort": 31}
+
+
+def test_sleep_is_a_score_or_a_duration():
+    assert preview(lines("Sleep 73", "Total sleep: 6h 48min"), TODAY)["metrics"] == {"sleep_score": 73, "sleep_minutes": 408}
+    assert preview(lines("Sleep 7", "Total sleep 70"), TODAY)["metrics"] == {}  # hours, or not a score
+
+
+def test_an_icon_is_not_a_label():
+    icon = words([("lel", 105, 1330, 25)], confidence=35)
+    assert preview([*icon, *words([("48", 100, 1400, 50), ("HRV", 90, 1520, 42)])], TODAY)["metrics"] == {"hrv": 48}
