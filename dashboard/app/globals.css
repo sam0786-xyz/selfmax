@@ -25,6 +25,7 @@
   --positive: #86ceff;
   --high: #ff9687;
   --error: #ff9687;
+  --over: #ff5a5a; /* past a food limit: redder than --error, so it stands out from the orange */
   --shadow: none;
   --radius-card: 15px;
   --radius-field: 9px;
@@ -1734,6 +1735,11 @@ progress::-webkit-progress-bar { background: var(--card-high); }
 progress::-webkit-progress-value { background: var(--primary); border-radius: 9px; }
 .macro-row .stack > div:nth-child(2) progress::-webkit-progress-value { background: var(--positive); }
 .macro-row .stack > div:nth-child(3) progress::-webkit-progress-value { background: var(--muted); }
+.macro-row .stack > div.over:nth-child(n) progress::-webkit-progress-value { background: var(--over); }
+.value.over, .small.over, .macro-row .over .amount, .calorie-ring.over .ring-label { color: var(--over); }
+.calorie-ring.over .ring-fill { stroke: var(--over); }
+.over-limit { padding: 12px 14px; border: 1px solid var(--over); border-radius: 12px; font-size: 14px; color: var(--over); }
+.over-limit strong { display: block; }
 .pair { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .section-tabs a { padding: 8px 11px; border-radius: 11px; color: var(--muted); }
 .section-tabs .selected { background: var(--primary-soft); color: var(--primary); }

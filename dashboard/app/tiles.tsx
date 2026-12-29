@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { overBy } from "./meals";
 import { Energy } from "./recovery";
 import { Ring, Sparkline, WeekDots, lastSevenDays } from "./charts";
 import { Training, TrainingWeek, WorkoutHero, preferredPlan } from "./training";
@@ -305,7 +306,7 @@ function MealsTile({ review }: { review: boolean }) {
       </div>
       {review && <p className="muted small">Daily averages on {recent.length} logged days out of seven. Partial logs are included.</p>}
       <div className="macro-row">
-        <div className="calorie-ring">
+        <div className={overBy(kcal, targets.calories_kcal) ? "calorie-ring over" : "calorie-ring"}>
           <Ring value={kcal} target={targets.calories_kcal} label={round(kcal)} size={110} />
           <span>{targets.calories_kcal ? "of " + round(targets.calories_kcal) : ""} kcal</span>
         </div>
@@ -317,10 +318,10 @@ function MealsTile({ review }: { review: boolean }) {
               ["Fat", "fat_g"],
             ] as const
           ).map(([label, key]) => (
-            <div key={key}>
+            <div key={key} className={key !== "protein_g" && overBy(average(key), targets[key]) ? "over" : undefined}>
               <div className="section-head">
                 <strong>{label}</strong>
-                <span>
+                <span className="amount">
                   {average(key)}
                   {targets[key] ? " / " + targets[key] : ""} g
                 </span>
@@ -334,7 +335,7 @@ function MealsTile({ review }: { review: boolean }) {
         <p className="muted small">No meals logged yet.</p>
       ) : (
         <div className="section-head small muted">
-          <span>
+          <span className={overBy(kcal, targets.calories_kcal) ? "small over" : undefined}>
             {targets.calories_kcal
               ? `${round(Math.abs(targets.calories_kcal - kcal))} kcal ${kcal > targets.calories_kcal ? "above food target" : "to food target"}`
               : "Set a calorie target"}
