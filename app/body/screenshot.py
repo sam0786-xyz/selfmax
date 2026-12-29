@@ -19,7 +19,7 @@ LABELS = {
     "sleep_score": r"sleep score|sleep quality",
     "recovery": r"recovery(?: score)?",
     "effort": r"(?:daily )?effort(?: score)?",
-    "sleep_minutes": r"(?:total )?sleep(?: time| duration)?|time asleep",
+    "sleep_minutes": r"total sleep(?: time| duration)?|sleep (?:time|duration)|time asleep",
     "deep_minutes": r"deep(?: sleep)?",
     "rem_minutes": r"rem(?: sleep)?",
     "steps": r"(?:total )?steps",
@@ -30,12 +30,13 @@ LABELS = {
     "hrv": r"hrv|heart rate variability",
     "resting_hr": r"resting (?:heart rate|hr)|rhr",
     "stress": r"stress(?: score)?",
-    "spo2": r"spo2|blood oxygen",
-    "respiration": r"respiratory rate|respiration",
+    "spo2": r"spo[2,.]|blood oxygen",  # a small ₂ is often read as punctuation
+    "respiration": r"respiratory rate|respiration|rr",
     "training_load": r"training load",
     "vo2_max": r"vo2 max",
 }
-LABEL = re.compile(r"(?<!\w)(?:" + "|".join(f"(?P<{key}>{label})" for key, label in LABELS.items()) + r")(?!\w)")
+NAMES = LABELS | {"sleep": "sleep"}  # the score, or the time asleep, depending on the number
+LABEL = re.compile(r"(?<!\w)(?:" + "|".join(f"(?P<{key}>{label})" for key, label in NAMES.items()) + r")(?!\w)")
 DATE = re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4}|\d{1,2} [a-z]{3,9},? \d{4}|yesterday|today)\b")
 DURATION = re.compile(r"(?<![\w.])(\d{1,2})\s*(?:h(?:rs?)?\s*|(:))(\d{1,2})\s*(?:m(?:in)?)?(?!\w)")
 # Not a goal ("/ 10,000", "goal 10,000") and not a change ("+3").
@@ -46,8 +47,9 @@ ASIDE = re.compile(
     r"|good|fair|poor|low|high|normal|optimal|excellent|balanced|great"
 )
 NEAR = 1.5  # a neighbour up to this many times further than the nearest one is as likely
-REACH = 3  # how far above or below, in text heights
+REACH = 4  # how far above or below, in text heights
 SURE = 80  # Tesseract's confidence. Misread digits come in the 60s, right ones in the 80s and 90s
+TEXT = 60  # below this, other text is an icon read as letters
 
 
 @dataclass(eq=False)
@@ -64,6 +66,7 @@ class Item:
     clock: bool = False  # written 7:12, which may be a time of day
     metres: bool = False
     sure: bool = True
+    readable: bool = True
     options: list["Item"] = field(default_factory=list)
 
     @property
@@ -96,7 +99,9 @@ def _items(segment: list[Word]) -> list[Item]:
     text, spans = "", []
     for word in segment:
         start = len(text)
-        text += word.text.lower().replace("₂", "2") + " "
+        alone = not re.search(r"[a-z] $", text)
+        # Under a walk or a run, a small "effort" is that activity's. The day's own has a capital.
+        text += ("activity" if word.text == "effort" and alone else word.text.lower().replace("₂", "2")) + " "
         spans.append((start, len(text) - 1, word))
     text = DATE.sub(lambda m: "\0" * len(m[0]), text)
 
@@ -104,7 +109,7 @@ def _items(segment: list[Word]) -> list[Item]:
         over = [w for a, b, w in spans if a < end and b > start]
         return Item(
             min(w.left for w in over), min(w.top for w in over), max(w.left + w.width for w in over), max(w.top + w.height for w in over),
-            sure=min(w.confidence for w in over) >= SURE, **fields,
+            sure=min(w.confidence for w in over) >= SURE, readable=max(w.confidence for w in over) >= TEXT, **fields,
         )
 
     items = []
@@ -122,13 +127,17 @@ def _items(segment: list[Word]) -> list[Item]:
     take(NUMBER, lambda m: item(m.start(1), m.end(1), value=float(m[1].replace(",", "")), metres=m[2] != "km"))
     text = ASIDE.sub(lambda m: "\0" * len(m[0]) if not text[m.end() : m.end() + 1].isalpha() else m[0], text)
     take(re.compile(r"[a-z]{3,}(?: [a-z]+)*"), lambda m: item(m.start(), m.end()))
-    return items
+    return [i for i in items if i.key or i.value is not None or i.duration or i.readable]
 
 
 def _fits(label: Item, number: Item, beside: bool) -> bool:
     if not label.key:
         return True  # other text might be the label of anything
-    if number.value is None or label.key.endswith("_minutes") != number.duration or (number.clock and not beside):
+    if number.value is None or (number.clock and not beside):
+        return False
+    if label.key == "sleep":
+        return number.duration or number.value in range(10, 101)  # "Sleep 7" may be hours
+    if label.key.endswith("_minutes") != number.duration:
         return False
     return not (label.key == "distance_km" and number.metres)
 
@@ -209,6 +218,8 @@ def preview(words: list[Word], today: date) -> dict:
     unclear = set()
     for index, number in _pair(items).items():
         key = items[index].key
+        if key == "sleep":
+            key = "sleep_score" if number and not number.duration else "sleep_minutes"
         if number is None or not number.sure:
             unclear.add(key)
         else:
