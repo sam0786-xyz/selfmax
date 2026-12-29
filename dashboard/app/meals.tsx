@@ -20,6 +20,16 @@ const NUMBERS = [
 ] as const;
 type NumberField = (typeof NUMBERS)[number][0];
 
+// Limits to stay under. Protein is a target to reach, so it is never over.
+const LIMITS = [
+  ["calories_kcal", "calories", "kcal"],
+  ["carbs_g", "carbs", "g"],
+  ["fat_g", "fat", "g"],
+] as const;
+
+/** How far over a daily limit, in the whole numbers shown; 0 when within it or none is set. */
+export const overBy = (value: number, limit: number | null) => (limit ? Math.max(0, Math.round(value) - Math.round(limit)) : 0);
+
 // Item fields are edited as text and converted when saving.
 type EditableItem = { name: string; portion: string } & Record<NumberField, string>;
 // checked: each item's name and portion when last estimated, to tell which the user has changed since.
@@ -237,10 +247,11 @@ export function MealsCard() {
             <div className="stats wide">
               <div>
                 <span className="label">Today kcal</span>
-                <span className="value">
+                <span className={overBy(todayTotals.calories_kcal, targets.calories_kcal) ? "value over" : "value"}>
                   {round(todayTotals.calories_kcal)}
                   {targets.calories_kcal && <span className="muted small"> / {round(targets.calories_kcal)}</span>}
                 </span>
+                <Over by={overBy(todayTotals.calories_kcal, targets.calories_kcal)} unit="kcal" />
               </div>
               <div>
                 <span className="label">Protein</span>
@@ -251,17 +262,19 @@ export function MealsCard() {
               </div>
               <div>
                 <span className="label">Carbs</span>
-                <span className="value">
+                <span className={overBy(todayTotals.carbs_g, targets.carbs_g) ? "value over" : "value"}>
                   {round(todayTotals.carbs_g)}
                   {targets.carbs_g ? <span className="muted small"> / {round(targets.carbs_g)}</span> : null} g
                 </span>
+                <Over by={overBy(todayTotals.carbs_g, targets.carbs_g)} unit="g" />
               </div>
               <div>
                 <span className="label">Fat</span>
-                <span className="value">
+                <span className={overBy(todayTotals.fat_g, targets.fat_g) ? "value over" : "value"}>
                   {round(todayTotals.fat_g)}
                   {targets.fat_g ? <span className="muted small"> / {round(targets.fat_g)}</span> : null} g
                 </span>
+                <Over by={overBy(todayTotals.fat_g, targets.fat_g)} unit="g" />
               </div>
             </div>
           ) : (
@@ -276,7 +289,7 @@ export function MealsCard() {
             <div className="chips">{data.meals.slice(0,4).map((m) => <button key={m.id} className="chip" onClick={() => open(m,false)}>Repeat {m.description}</button>)}</div>
           </details>}
           {message && <p className="error">{message}</p>}
-          <div id="meal-editor"><MealForm key={source ? source.meal.id + source.edit : "new"} source={source}
+          <div id="meal-editor"><MealForm key={source ? source.meal.id + source.edit : "new"} source={source} days={data.days} targets={data.targets}
             cancel={() => setSource(null)} onSaved={() => {setSource(null); refresh();}} /></div>
           {data.days.length > 1 && <Fortnight days={data.days} targets={data.targets} />}
           <TargetsForm targets={data.targets} onSaved={refresh} />
@@ -310,7 +323,13 @@ export function MealsCard() {
   );
 }
 
-function MealForm({ onSaved, source, cancel }: { onSaved: () => void; cancel: () => void; source: {meal: Meal; edit: boolean} | null }) {
+function Over({ by, unit }: { by: number; unit: string }) {
+  return by > 0 && <span className="small over">{round(by)} {unit} over</span>;
+}
+
+function MealForm({ onSaved, source, cancel, days, targets }: {
+  onSaved: () => void; cancel: () => void; source: {meal: Meal; edit: boolean} | null; days: DayTotals[]; targets: Targets;
+}) {
   const [description, setDescription] = useState("");
   const [editing, setEditing] = useState<Editing | null>(() => source ? {
     description: source.meal.description, model: source.meal.model, items: source.meal.items.map(editable),
@@ -319,6 +338,14 @@ function MealForm({ onSaved, source, cancel }: { onSaved: () => void; cancel: ()
   const [eatenOn, setEatenOn] = useState(source?.edit ? source.meal.eaten_on : today());
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // Where the chosen day would end up with this meal. An edited meal is already in its day's total.
+  const over = !editing ? [] : LIMITS.flatMap(([field, name, unit]) => {
+    const logged = days.find((d) => d.eaten_on === eatenOn)?.[field] ?? 0;
+    const replaced = source?.edit && source.meal.eaten_on === eatenOn ? source.meal.items.reduce((sum, item) => sum + item[field], 0) : 0;
+    const by = overBy(logged - replaced + totalOf(editing.items, field), targets[field]);
+    return by ? [`${name} by ${round(by)} ${unit}`] : [];
+  });
 
   async function estimate(photo?: File) {
     setBusy(true);
@@ -528,6 +555,11 @@ function MealForm({ onSaved, source, cancel }: { onSaved: () => void; cancel: ()
         Total: {round(totalOf(editing.items, "calories_kcal"))} kcal · P {round(totalOf(editing.items, "protein_g"))} g · C{" "}
         {round(totalOf(editing.items, "carbs_g"))} g · F {round(totalOf(editing.items, "fat_g"))} g
       </p>
+      {over.length > 0 && (
+        <p className="over-limit" role="status">
+          <strong>Over your daily limit</strong> With this meal, the day goes over on {over.join(", ")}.
+        </p>
+      )}
       {editing.questions.length > 0 && (
         <div className="stack">
           <span className="label">{editing.model} asks · answer what you can, then recheck</span>
